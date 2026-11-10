@@ -6,6 +6,15 @@ node has its own changelog at the repository root. App releases are tagged
 
 ## [Unreleased]
 
+### Fixed
+
+- **The connection check no longer says a sync failed after it works
+  again.** A computer whose clock ran fast stamped its failed syncs ahead
+  of time. Once the clock was set right, those stamps were later than any
+  sync since, so Troubleshoot kept saying "The last sync failed" until the
+  stamped time came round. A sync that works now outranks the failures
+  before it, whatever their stamps.
+
 ## [0.1.20] - 2026-12-11
 
 ### Security

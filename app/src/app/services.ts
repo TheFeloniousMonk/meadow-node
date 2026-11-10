@@ -216,6 +216,16 @@ export class Services {
     const r: any = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(`sync_ok:${agent}`);
     return r ? Number(r.value) : this.lastSync.get(agent) ?? null;
   }
+
+  /**
+   * Sync failures stamped later than the successful sync that came after them: a clock set back
+   * after running fast (§16.28) leaves them ahead of every sync since. Kept as `last_at:count`, so
+   * the same failure happening again (a new time, a new count) is no longer among them.
+   */
+  syncFailuresSuperseded(agent: string): Set<string> {
+    const r: any = this.db.prepare('SELECT value FROM meta WHERE key = ?').get(`sync_ok_ahead:${agent}`);
+    return new Set(r ? String(r.value).split(',') : []);
+  }
   #timer: NodeJS.Timeout | null = null;
   #changed: () => void;
 
@@ -330,7 +340,12 @@ export class Services {
   async #afterSync(agent: string, report: SyncReport, screened: GuardReport) {
     if (this.#gone(agent)) return; // removed while its sync ran (§16.27): nothing is written back
     this.lastSync.set(agent, Date.now());
-    this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(`sync_ok:${agent}`, String(Date.now()));
+    const okAt = Date.now();
+    this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(`sync_ok:${agent}`, String(okAt));
+    // Failures stamped after this success happened before it, under a clock since set back (§16.28).
+    const ahead = this.diagnostics.events({ agent, kinds: ['sync'], limit: 1000 }).filter((e) => e.agent === agent && e.lastAt > okAt).map((e) => `${e.lastAt}:${e.count}`);
+    if (ahead.length) this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(`sync_ok_ahead:${agent}`, ahead.join(','));
+    else this.db.prepare('DELETE FROM meta WHERE key = ?').run(`sync_ok_ahead:${agent}`);
     if (screened.stopped) this.db.prepare('INSERT INTO problems (agent, at, kind, text) VALUES (?, ?, ?, ?)').run(agent, Date.now(), 'messageguard', `MessageGuard could not check every new message: ${screened.stopped}`);
     const mentions = this.#newMentions(agent);
     if ((report.messages || mentions.rooms.length) && this.settings().notifications) {

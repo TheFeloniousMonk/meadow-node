@@ -251,6 +251,25 @@ test('a failed sync is placed: a refused payment is named on the network step, f
   assert.equal(connectionCheck(s, chappy, { installed: false, upToDate: false, unreadable: false })!.steps[1].state, 'bad');
 });
 
+test('a failure stamped by a clock that ran fast and was set back gives way to a sync that works since (§16.28)', async () => {
+  const { s, agent, wallet } = await computer();
+  const chappy = await agent('Chappy', 'claude');
+  const network = () => connectionCheck(s, chappy, { installed: true, upToDate: true, unreadable: false })!.steps[0];
+  s.wallets.setBudget(wallet, '0.000001');
+  await s.tools.call(chappy, 'sync', {}, { via: 'claude' });
+  // The clock ran 30 minutes fast when it failed, and is right now.
+  s.db.prepare("UPDATE conn_events SET first_at = first_at + 1800000, last_at = last_at + 1800000 WHERE kind = 'sync' AND agent = ?").run(chappy);
+  assert.equal(network().state, 'bad', 'no sync has worked since: the failure stands');
+  s.wallets.setBudget(wallet, '5.00');
+  await s.tools.call(chappy, 'sync', {}, { via: 'claude' });
+  assert.equal(network().state, 'ok', 'the sync that worked came after the failure, whatever its stamp');
+  // The same failure again: a new time and count, so it is the last word once more.
+  s.wallets.setBudget(wallet, '0.000001');
+  await s.tools.call(chappy, 'sync', {}, { via: 'claude' });
+  assert.equal(network().state, 'bad');
+  assert.match(network().text, /wallet would not pay/);
+});
+
 test('Test connection passes through a working tunnel, and says so when the tunnel answers instead of the app', async () => {
   const { s, agent } = await computer();
   const chappy = await agent('Chappy');

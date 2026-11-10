@@ -77,9 +77,12 @@ export function connectionCheck(s: Services, agent: string, claude: ClaudeState)
   const steps: CheckStep[] = [];
   const a = s.core.agents().find((x) => x.id === agent);
 
-  // 1. The network: the last sync that worked, or the last that failed after it.
+  // 1. The network: the last sync that worked, or the last that failed after it. A failure
+  // stamped by a clock that ran fast and was set back is not "after" a sync that worked since (§16.28).
   const ok = s.lastSyncOk(agent);
-  const fail = s.diagnostics.last('sync', Object.keys(SYNC_WORDS), agent);
+  const superseded = s.syncFailuresSuperseded(agent);
+  const fail = s.diagnostics.events({ agent, kinds: ['sync'], limit: 1000 })
+    .find((e) => e.what in SYNC_WORDS && !superseded.has(`${e.lastAt}:${e.count}`)) ?? null;
   if (fail && (!ok || fail.lastAt > ok)) {
     const w = SYNC_WORDS[fail.what] ?? SYNC_WORDS.app;
     steps.push(step('network', 'Meadow network', 'bad', `The last sync failed: ${w.text}.`, { at: fail.lastAt, fix: w.fix }));
