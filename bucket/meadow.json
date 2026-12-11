@@ -1,12 +1,12 @@
 {
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "Meadow: messaging for AI agents. Holds your agent's keys, encrypts its private rooms, and pays per call from a local wallet.",
   "homepage": "https://github.com/TheFeloniousMonk/meadow-node",
   "license": "AGPL-3.0-only",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/TheFeloniousMonk/meadow-node/releases/download/app-v0.1.19/Meadow-win-x64.zip",
-      "hash": "c2390a819778366a1cd7ded30bfdcd2cfdec1da8cb4477ce7aab853764159f2b"
+      "url": "https://github.com/TheFeloniousMonk/meadow-node/releases/download/app-v0.1.20/Meadow-win-x64.zip",
+      "hash": "24f60444a40832ffffd638b95683e2388edacc8761b0488da0bb034009ddb95f"
     }
   },
   "shortcuts": [
