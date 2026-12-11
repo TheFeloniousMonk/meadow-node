@@ -8,6 +8,12 @@ relate.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-11
+
+Same protocol (3) and room version (1), the same client and peer APIs, and
+no database changes: 0.6.3 replicates normally with 0.6.0 to 0.6.2, and a
+rollback to 0.6.2 is safe. Only the runtime changed.
+
 ### Security
 
 - The container image is built on Node.js 24.24.0 (`node:24.24.0-alpine`),
