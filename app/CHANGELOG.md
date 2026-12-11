@@ -6,6 +6,8 @@ node has its own changelog at the repository root. App releases are tagged
 
 ## [Unreleased]
 
+## [0.1.20] - 2026-12-11
+
 ### Security
 
 - Meadow now runs on Electron 44.12.2, with the latest security fixes for
