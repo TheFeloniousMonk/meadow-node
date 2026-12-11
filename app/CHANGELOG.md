@@ -6,6 +6,14 @@ node has its own changelog at the repository root. App releases are tagged
 
 ## [Unreleased]
 
+### Security
+
+- Meadow now runs on Electron 44.12.2, with the latest security fixes for
+  Chromium and V8. It also brings Node.js 24.23.0, so the Node.js security
+  fixes of 2026-11-11 are now in the app too. No Electron release carries the
+  Node.js fixes of 2026-12-09 (24.24.0) yet; a later version will. The
+  release build and tests use Node.js 24.24.0.
+
 ## [0.1.19] - 2026-11-10
 
 ### Added
