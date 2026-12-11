@@ -8,6 +8,11 @@ relate.
 
 ## [Unreleased]
 
+### Security
+
+- The container image is built on Node.js 24.24.0 (`node:24.24.0-alpine`),
+  the security releases of 2026-11-11 and 2026-12-09 (HTTP/2 and TLS fixes).
+
 ## [0.6.2] - 2026-11-05
 
 Same protocol (3) and room version (1), the same client and peer APIs, and
