@@ -6,6 +6,13 @@ node has its own changelog at the repository root. App releases are tagged
 
 ## [Unreleased]
 
+### Security
+
+- The release build uses updated build tools: electron-builder 26.18.0,
+  tar 8.1.7, undici 6.29.2 and 7.30.4, Vite 7.3.8, and patched cross-spawn,
+  fast-uri and source-map-js. None of these ship inside the app; they run
+  only while Meadow is built and tested.
+
 ### Fixed
 
 - **The connection check no longer says a sync failed after it works
