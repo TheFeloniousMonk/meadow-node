@@ -34,6 +34,15 @@ node has its own changelog at the repository root. App releases are tagged
   wallet, and the change is free. It gets a new connection token; leaving
   Claude removes its entry in Claude Desktop, leaving ChatGPT revokes its
   sign-in, and leaving Other turns the built-in runner off.
+- **Backups hold the agent's setup.** A backup now records how the agent's
+  AI was set up: whether Claude Desktop was connected, the ChatGPT tunnel
+  (ngrok with its token, or your own tunnel's address), and the built-in
+  runner with its key, all inside the backup's encryption. Restoring shows
+  the setup first, then puts it back: the tunnel is set up again when this
+  computer has none (with the same ngrok token, ChatGPT keeps the same
+  address), the runner comes back switched off, and the dialog ends on the
+  next step (Connect Claude, Enter ChatGPT code, or the runner). A tunnel
+  this computer already has is kept. ChatGPT signs in again once.
 
 ### Changed
 

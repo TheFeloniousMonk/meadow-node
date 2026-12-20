@@ -74,6 +74,15 @@ export class Runner {
       .run(agent, c.enabled ? 1 : 0, c.provider, endpoint, c.model.trim(), key, JSON.stringify(c.rooms), Date.now());
   }
 
+  /** The settings with the key in the clear, for a backup (§16.12.1); null without a runner. */
+  exportConfig(agent: string): (Omit<RunnerConfig, 'hasKey'> & { apiKey: string | null }) | null {
+    const c = this.config(agent);
+    if (!c) return null;
+    const { hasKey, ...rest } = c;
+    const sealed = (this.#db.prepare('SELECT key_sealed FROM runners WHERE agent = ?').get(agent) as any)?.key_sealed;
+    return { ...rest, apiKey: sealed ? this.#vault.open(`runner:${agent}:key`, sealed).toString('utf8') : null };
+  }
+
   /** Turns the runner off, keeping its settings and key (§16.29). */
   disable(agent: string) {
     this.#db.prepare('UPDATE runners SET enabled = 0, updated_at = ? WHERE agent = ?').run(Date.now(), agent);

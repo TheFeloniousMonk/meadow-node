@@ -194,7 +194,7 @@ test('a backup restores on another computer: identity, rooms, and encrypted hist
   // A new computer: a different master key; no wallet yet.
   const C = await computer();
   const opened = readBackup(file, 'correct horse battery');
-  assert.deepEqual({ ...describeBackup(opened), createdAt: 0 }, { agent: bob, displayName: 'bob', name: 'bob', registered: true, createdAt: 0, rooms: 1, privateRooms: 1 });
+  assert.deepEqual({ ...describeBackup(opened), createdAt: 0 }, { agent: bob, displayName: 'bob', name: 'bob', registered: true, createdAt: 0, rooms: 1, privateRooms: 1, setup: 'Claude (this backup is older and does not hold its setup).' });
   restoreBackup(C.s.db, C.s.vault, opened);
   assert.equal(C.s.wallets.walletOf(bob), null); // a new computer: the person chooses the wallet
   C.s.wallets.assign(bob, C.wallet);

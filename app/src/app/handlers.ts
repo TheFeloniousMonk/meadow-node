@@ -7,7 +7,7 @@ import { formatUsd, toAtomic } from '../core/catalog.ts';
 import { GUARD_SERVICE } from '../core/guard.ts';
 import { ALUMNI_WALLET, ALUMNI_WALLET_NAME } from '../core/alumni.ts';
 import { dirname } from 'node:path';
-import { backupChanges, backupDue, describeBackup, makeBackup, readBackup, restoreBackup } from '../core/backup.ts';
+import { backupChanges, backupDue, describeBackup, makeBackup, readBackup, restoreBackup, type Setup } from '../core/backup.ts';
 import { tokenBalance } from '../core/balance.ts';
 import { removalPreview } from '../core/remove.ts';
 import { add, bridgeEntry, claudeDesktopConfigPath, claudeDesktopRunning, entryName, remove, status } from '../server/claude-desktop.ts';
@@ -147,6 +147,71 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
     } catch {
       return { installed: false, upToDate: false, unreadable: true };
     }
+  };
+  // The agent's setup for its backup (§16.12.1): Claude's entry, the ChatGPT tunnel, the runner.
+  const setupOf = (agent: string): Setup => {
+    const out: Setup = {};
+    const type = s.connections.get(agent)?.type;
+    if (type === 'claude') out.claude = { connected: !!claudeState(agent)?.installed };
+    const st = s.settings();
+    if (type === 'chatgpt' && (st.tunnelProvider === 'ngrok' || st.tunnelProvider === 'custom')) {
+      out.chatgpt = st.tunnelProvider === 'ngrok'
+        ? { provider: 'ngrok', url: s.tunnel.url ?? null, ngrokToken: s.ngrokToken() }
+        : { provider: 'custom', url: st.tunnelUrl || null, ngrokToken: null };
+    }
+    const runner = s.runner.exportConfig(agent);
+    if (runner) out.runner = runner;
+    return out;
+  };
+  // A restore puts the setup back (§16.12.1). It never writes Claude's file, never turns a runner on,
+  // and never replaces a tunnel this computer already has. Returns the next step and what it did, in plain words.
+  type Next = 'claude' | 'chatgptSetup' | 'chatgptCode' | 'runner' | null;
+  const applySetup = (agent: string, type: string, setup: Setup | undefined): { next: Next; notes: string[] } => {
+    const notes: string[] = [];
+    let next: Next = null;
+    if (type === 'claude') next = setup?.claude?.connected ? 'claude' : null;
+    if (type === 'chatgpt') {
+      const want = setup?.chatgpt;
+      const st = s.settings();
+      const mcp = (base: string) => `${base.replace(/\/+$/, '')}/${nameOf(agent)}/mcp`;
+      next = 'chatgptSetup';
+      if (want && st.tunnelProvider === 'none') {
+        if (want.provider === 'ngrok' && !want.ngrokToken) {
+          notes.push('Its ngrok token was not in the backup: paste it in Set up ChatGPT.');
+        } else {
+          // Not awaited: ngrok may wait out the old computer's session for up to 2 minutes; Set up ChatGPT shows how it goes.
+          void s.setTunnel(want.provider === 'ngrok' ? { provider: 'ngrok', ngrokToken: want.ngrokToken! } : { provider: 'custom', url: want.url ?? '' }).catch(() => {});
+          you(agent, 'settings', `Set up the ${want.provider === 'ngrok' ? 'ngrok' : 'own'} tunnel from the backup.`);
+          notes.push(want.provider === 'ngrok'
+            ? 'Its ngrok tunnel is starting, at the same address as before, so the Meadow app in ChatGPT keeps its address. If ngrok says the address is already open, close Meadow on the other computer.'
+            : `Its tunnel is set to ${want.url} again, as before. Point that tunnel at this computer.`);
+          next = 'chatgptCode';
+        }
+      } else if (want) {
+        const same = st.tunnelProvider === want.provider && (want.provider === 'ngrok' ? s.ngrokToken() === want.ngrokToken : st.tunnelUrl === (want.url ?? ''));
+        if (same) {
+          notes.push('This computer already has the same tunnel, so the Meadow app in ChatGPT keeps its address.');
+          next = 'chatgptCode';
+        } else {
+          const here = s.tunnel.url ?? (st.tunnelProvider === 'custom' ? st.tunnelUrl : null);
+          notes.push(here
+            ? `This computer has its own tunnel and keeps it. In ChatGPT, change the Meadow app's address to ${mcp(here)}.`
+            : 'This computer has its own tunnel and keeps it. Once it runs, change the Meadow app’s address in ChatGPT to the one Set up ChatGPT shows.');
+        }
+      }
+      if (next === 'chatgptCode') notes.push('ChatGPT signs in again once: when it shows a code, type it with Enter ChatGPT code.');
+    }
+    const r = setup?.runner;
+    if (r && !s.runner.config(agent)) {
+      try {
+        s.runner.configure(agent, { enabled: false, provider: r.provider as any, endpoint: r.endpoint, model: r.model, rooms: Array.isArray(r.rooms) ? r.rooms.filter((x) => typeof x === 'string') : [], ...(r.apiKey && { apiKey: r.apiKey }) });
+        notes.push('The built-in runner is set up as before, and off. Turn it on once you have chosen a wallet.');
+        if (type === 'other') next = 'runner';
+      } catch (err) {
+        notes.push(`The built-in runner's settings could not be restored: ${(err as Error).message}`);
+      }
+    }
+    return { next, notes };
   };
   // The person's own actions, in the activity log (§16.18.2: You).
   const you = (agent: string, kind: ActivityKind, text: string, room?: string) => {
@@ -569,7 +634,7 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
       const name = typeof kept?.name === 'string' && kept.name ? kept.name : agent;
       s.connections.set(agent, type as any, name);
       restoring = null;
-      return { agent };
+      return { agent, ...applySetup(agent, type, contents.setup) };
     },
 
     copy({ text }) {
@@ -819,7 +884,7 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
     backup: async ({ agent, password }) => {
       const name = s.core.agents().find((a) => a.id === agent)?.name ?? 'agent';
       const before = (s.db.prepare('SELECT last_backup_at FROM agents WHERE id = ?').get(agent) as any)?.last_backup_at ?? null;
-      const file = makeBackup(s.db, s.vault, agent, password);
+      const file = makeBackup(s.db, s.vault, agent, password, Date.now(), setupOf(agent));
       // Dated, in the last backup's folder, so a new file sits beside the old one (§16.12).
       const d = new Date();
       const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;

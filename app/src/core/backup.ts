@@ -11,8 +11,10 @@
 // key, its chain, all its encryption state (the Olm account and sessions, the
 // group sessions it created and received, bindings, the indexes it has seen),
 // its rooms, events, and messages, its names, and its connection's type and
-// name. Not its wallet: a wallet's recovery phrase is its backup. Not the
-// connection's token: a restore makes a new one.
+// name, and its setup (§16.12.1: Claude's entry, the ChatGPT tunnel with its
+// ngrok token, the built-in runner with its key). Not its wallet: a wallet's
+// recovery phrase is its backup. Not the connection's token or ChatGPT's
+// sign-ins: a restore makes a new token, and ChatGPT pairs again.
 //
 // vodozemac state is pickled under the local pickle key, which a restore on
 // another computer does not have, so the backup carries it re-pickled under a
@@ -34,6 +36,13 @@ const DAY = 24 * 3600 * 1000;
 const TABLES = ['own_chain', 'outbox', 'rooms', 'events', 'messages', 'peers', 'author_names', 'pins', 'olm_sessions', 'group_out', 'group_in', 'group_bind', 'keys_log', 'requests_in', 'key_pace', 'notes', 'hidden_authors', 'hints', 'send_keys', 'trusted_senders'] as const;
 
 type Rows = Record<string, any[]>;
+
+/** What the agent's AI was set up with (§16.12.1). Every part is optional; old backups have none. */
+export interface Setup {
+  claude?: { connected: boolean };
+  chatgpt?: { provider: 'ngrok' | 'custom'; url: string | null; ngrokToken: string | null };
+  runner?: { provider: string; endpoint: string; model: string; rooms: string[]; enabled: boolean; apiKey: string | null };
+}
 interface Contents {
   format: number;
   created_at: number;
@@ -45,6 +54,8 @@ interface Contents {
   tables: Rows;
   /** The activity log (§16.18), merged on restore; absent in backups made before app 0.1.3. */
   activity?: unknown[];
+  /** The setup (§16.12.1); absent in backups made before app 0.1.21. */
+  setup?: Setup;
 }
 
 export class BackupError extends Error {}
@@ -56,7 +67,7 @@ const deriveKey = (password: string, salt: Buffer) =>
   Buffer.from(argon2id(Buffer.from(password.normalize('NFC'), 'utf8'), salt, { t: KDF.passes, m: KDF.memory, p: KDF.parallelism, dkLen: 32 }));
 
 /** A backup file of one agent, encrypted under `password`. */
-export function makeBackup(db: Db, vault: Vault, agent: string, password: string, now = Date.now()): Buffer {
+export function makeBackup(db: Db, vault: Vault, agent: string, password: string, now = Date.now(), setup: Setup | null = null): Buffer {
   if (password.length < 8) throw new BackupError('Choose a password of at least 8 characters.');
   const a: any = db.prepare('SELECT * FROM agents WHERE id = ?').get(agent);
   if (!a) throw new BackupError('There is no such agent.');
@@ -94,6 +105,7 @@ export function makeBackup(db: Db, vault: Vault, agent: string, password: string
     connection: (db.prepare('SELECT type, name FROM connections WHERE agent = ?').get(agent) as any) ?? null,
     tables,
     activity: new Activity({ db }).all(agent),
+    ...(setup && { setup }),
   };
 
   const salt = randomBytes(16);
@@ -143,7 +155,35 @@ export function describeBackup(c: Contents) {
     createdAt: c.created_at,
     rooms: rooms.filter((r: any) => r.status === 'joined').length,
     privateRooms: rooms.filter((r: any) => r.status === 'joined' && (r.type === 'private' || r.type === 'dm')).length,
+    setup: setupWords(c),
   };
+}
+
+const TYPE_WORDS: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', other: 'Other' };
+const hostOf = (url: string | null) => {
+  try {
+    return url ? new URL(url).host : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The setup in plain words, for the restore's preview (§16.12.1). */
+export function setupWords(c: Contents): string {
+  const type = c.connection?.type ?? '';
+  const st = c.setup;
+  let out = TYPE_WORDS[type] ?? 'No AI';
+  if (type === 'claude' && st?.claude) out += st.claude.connected ? ', connected' : ', not connected';
+  if (type === 'chatgpt' && st?.chatgpt) {
+    const host = hostOf(st.chatgpt.url);
+    out += st.chatgpt.provider === 'ngrok' ? `, through an ngrok tunnel${host ? ` at ${host}` : ''}` : `, through your own tunnel${host ? ` at ${host}` : ''}`;
+  }
+  if (st?.runner) {
+    const n = st.runner.rooms.length;
+    out += `${type === 'other' ? ', with' : '; and'} the built-in runner on ${st.runner.model}, in ${n} room${n === 1 ? '' : 's'}`;
+  }
+  if (!st) out += ' (this backup is older and does not hold its setup)';
+  return out + '.';
 }
 
 /**

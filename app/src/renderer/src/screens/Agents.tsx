@@ -35,6 +35,8 @@ export function Agents({ state, refresh, go, intent, clearIntent }: ScreenProps)
     if (a && intent.open === 'backup') setBackingUp(a);
     if (a && intent.open === 'chatgpt') setChatgpt(a.id);
     if (a && intent.open === 'claude') setClaude(a);
+    if (a && intent.open === 'chatgptCode') setCode(a.id);
+    if (a && intent.open === 'runner') setRunner(a);
     if (a && intent.open === 'chooseWallet') {
       const el = document.getElementById(`w-${a.id}`);
       el?.scrollIntoView({ block: 'center' });
@@ -143,7 +145,12 @@ export function Agents({ state, refresh, go, intent, clearIntent }: ScreenProps)
       {claude && <ConnectClaude agent={claude} onClose={close} />}
       {local && <LocalInterfaces agent={local} onClose={close} />}
       {backingUp && <Backup agent={backingUp} onClose={close} />}
-      {restoring && <Restore onClose={close} />}
+      {restoring && (
+        <Restore
+          onClose={() => { close(); void refresh(); }}
+          next={async (open, agent) => { close(); await refresh(); go('agents', { open, agent }); }}
+        />
+      )}
       {code && state.agents.find((x) => x.id === code) && (
         <ChatGPTCodeDialog agent={state.agents.find((x) => x.id === code)!} refresh={refresh} onClose={() => setCode(null)} />
       )}
@@ -607,22 +614,35 @@ function Backup({ agent, onClose }: { agent: AgentView; onClose: () => void }) {
 }
 
 /** Restore (§16.12): pick the file, enter the password, see what it holds, and restore; replacing an agent here only after asking. */
-function Restore({ onClose }: { onClose: () => void }) {
+type RestoreNext = 'claude' | 'chatgptSetup' | 'chatgptCode' | 'runner';
+const RESTORE_NEXT: Record<RestoreNext, { button: string; open: 'claude' | 'chatgpt' | 'chatgptCode' | 'runner' }> = {
+  claude: { button: 'Connect Claude', open: 'claude' },
+  chatgptSetup: { button: 'Set up ChatGPT', open: 'chatgpt' },
+  chatgptCode: { button: 'Enter ChatGPT code', open: 'chatgptCode' },
+  runner: { button: 'Built-in runner', open: 'runner' },
+};
+
+function Restore({ onClose, next }: { onClose: () => void; next: (open: 'claude' | 'chatgpt' | 'chatgptCode' | 'runner', agent: string) => void }) {
   const [file, setFile] = useState<string | null>(null);
   const [pw, setPw] = useState('');
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof meadow.restorePreview>> | null>(null);
   const [replace, setReplace] = useState(false);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState<Awaited<ReturnType<typeof meadow.restoreApply>> | null>(null);
   const { busy, error, run } = useAction();
   if (done && preview) {
+    const step = done.next ? RESTORE_NEXT[done.next] : null;
     return (
       <Dialog title={`${preview.displayName} is restored`} onClose={onClose}>
         <div className="notice warn">
           <strong>{preview.displayName} must not keep running anywhere else.</strong> If it still runs on another computer, remove it there now:
           two copies of one agent split its encryption, and neither could be read reliably.
         </div>
-        <p style={{ marginTop: '1rem' }}>Next, on its card: connect its AI again{preview.alreadyHere ? '' : ', and choose the wallet that pays for it (wallets are not in backups: a wallet comes back from its recovery phrase)'}. Private messages it lacks keys for are asked for as it reads, at no extra cost.</p>
-        <div className="actions"><button onClick={onClose}>Done</button></div>
+        {done.notes.length > 0 && <div className="group" style={{ marginTop: '1rem' }}>{done.notes.map((n, i) => <p key={i}>{n}</p>)}</div>}
+        <p style={{ marginTop: '1rem' }}>Next, on its card: {step ? 'finish connecting its AI' : 'connect its AI again'}{preview.alreadyHere ? '' : ', and choose the wallet that pays for it (wallets are not in backups: a wallet comes back from its recovery phrase)'}. Private messages it lacks keys for are asked for as it reads, at no extra cost.</p>
+        <div className="actions">
+          <button className={step ? 'secondary' : undefined} onClick={onClose}>{step ? 'Later' : 'Done'}</button>
+          {step && <button onClick={() => next(step.open, done.agent)}>{step.button}</button>}
+        </div>
       </Dialog>
     );
   }
@@ -657,6 +677,7 @@ function Restore({ onClose }: { onClose: () => void }) {
               <tr><th>Agent</th><td>{preview.displayName} <span className="mono small muted">({preview.name})</span></td></tr>
               <tr><th>Saved</th><td>{when(preview.createdAt)}</td></tr>
               <tr><th>Rooms</th><td>{preview.rooms}, of which {preview.privateRooms} private</td></tr>
+              <tr><th>Set up as</th><td>{preview.setup}</td></tr>
             </tbody>
           </table>
           {preview.alreadyHere && (
@@ -668,7 +689,7 @@ function Restore({ onClose }: { onClose: () => void }) {
           {error && <div className="notice warn">{error}</div>}
           <div className="actions">
             <button className="secondary" onClick={onClose}>Cancel</button>
-            <button disabled={busy || (preview.alreadyHere && !replace)} onClick={() => run(async () => { await meadow.restoreApply({ password: pw, replace }); setPw(''); setDone(true); })}>Restore</button>
+            <button disabled={busy || (preview.alreadyHere && !replace)} onClick={() => run(async () => { const r = await meadow.restoreApply({ password: pw, replace }); setPw(''); setDone(r); })}>Restore</button>
           </div>
         </>
       )}

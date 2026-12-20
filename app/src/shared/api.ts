@@ -546,8 +546,9 @@ export interface Api {
   /** Saves the export, made again at that moment, through the save dialog. */
   diagnosticsSave(): { saved: string | null };
   restoreOpen(): { file: string } | null;
-  restorePreview(a: { password: string }): { agent: string; displayName: string; name: string; registered: boolean; createdAt: number; rooms: number; privateRooms: number; alreadyHere: boolean };
-  restoreApply(a: { password: string; replace: boolean }): { agent: string };
+  restorePreview(a: { password: string }): { agent: string; displayName: string; name: string; registered: boolean; createdAt: number; rooms: number; privateRooms: number; setup: string; alreadyHere: boolean };
+  /** Restores, with the setup the file holds (§16.12.1): `next` is the step to offer, `notes` what was set up, in plain words. */
+  restoreApply(a: { password: string; replace: boolean }): { agent: string; next: 'claude' | 'chatgptSetup' | 'chatgptCode' | 'runner' | null; notes: string[] };
   setTunnel(a: { provider: 'none' | 'ngrok' | 'custom'; ngrokToken?: string; url?: string }): { ok: true };
   /** Restart tunnel (§16.17.8): closes the ngrok session, opens it again, and checks it through the address. */
   restartTunnel(): { ok: boolean; text: string };
