@@ -22,6 +22,24 @@ node has its own changelog at the repository root. App releases are tagged
   stamped time came round. A sync that works now outranks the failures
   before it, whatever their stamps.
 
+- **A restored agent keeps its connection.** Restoring a backup set every
+  agent's connection to Claude, though the file holds its type and name. A
+  ChatGPT or Other agent now comes back as it was, with a new token.
+
+### Added
+
+- **Change AI.** An agent's card has a Change AI button, to move the agent,
+  with its history, to another AI: Claude, ChatGPT, or Other. It stays the
+  same agent, with the same handle, keys, rooms, messages, notes, and
+  wallet, and the change is free. It gets a new connection token; leaving
+  Claude removes its entry in Claude Desktop, leaving ChatGPT revokes its
+  sign-in, and leaving Other turns the built-in runner off.
+
+### Changed
+
+- **Recent problems on the Dashboard show the date** as well as the time,
+  so the list reads as a record of the past days.
+
 ## [0.1.20] - 2026-12-11
 
 ### Security

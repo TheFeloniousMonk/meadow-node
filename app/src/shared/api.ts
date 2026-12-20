@@ -455,6 +455,11 @@ export interface Api {
   /** Whether Claude Desktop is running (null: this computer cannot tell); the entry is added only while it is closed. */
   claudeRunning(): { running: boolean | null };
   disconnectClaude(a: { agent: string }): { ok: boolean; error?: string };
+  /**
+   * Changes the agent's AI (§16.29): a new connection token; leaving Claude removes its entry (only once Claude
+   * Desktop is closed), leaving ChatGPT revokes its sign-ins, leaving Other turns the runner off. Identity untouched.
+   */
+  changeAi(a: { agent: string; type: ConnectionType }): { ok: boolean; error?: string };
   localInterface(a: { agent: string }): { mcpUrl: string; restUrl: string; openApiUrl: string; token: string };
   rotateToken(a: { agent: string }): { ok: true };
   assignWallet(a: { agent: string; walletId: string }): { ok: true };
@@ -587,7 +592,7 @@ export interface Api {
 
 export type Channel = keyof Api;
 export const CHANNELS: Channel[] = [
-  'state', 'balances', 'createAgent', 'claudePreview', 'connectClaude', 'claudeRunning', 'installUpdate', 'disconnectClaude', 'localInterface', 'rotateToken',
+  'state', 'balances', 'createAgent', 'claudePreview', 'connectClaude', 'claudeRunning', 'installUpdate', 'disconnectClaude', 'changeAi', 'localInterface', 'rotateToken',
   'assignWallet', 'createWallet', 'importWallet', 'removeWallet', 'removalPreview', 'removeAgent', 'movePlan', 'moveStart', 'moveStatus', 'bridgePlan', 'bridgeStart', 'bridgeStatus', 'setBudget', 'setDiscoverable', 'dismissUnlistedNotice', 'walletQr', 'syncNow', 'syncAllNow', 'rooms', 'messages', 'roomCard', 'hideMessage', 'hideAuthor', 'unhideAll', 'trustSender', 'setSettings',
   'guardCheck', 'guardDecide', 'backup', 'backupChanges', 'setMay', 'setRoomSettings', 'testConnection', 'diagnosticsText', 'diagnosticsSave', 'activity', 'activitySpending', 'activitySave', 'notes', 'setAnchor', 'setNote', 'removeNote', 'keepNote', 'notesSeen', 'restoreOpen', 'restorePreview', 'restoreApply', 'setTunnel', 'restartTunnel', 'troubleshootRun', 'checkElsewhere', 'enterChatgptCode', 'revokeClient', 'setRunner',
   'copy', 'openExternal', 'alumniLink', 'alumniValidate', 'alumniRefresh', 'alumniCancel', 'alumniOpenAccount', 'setAlumniTesting', 'alumniSetFallback', 'setEventMode', 'pluginChoose', 'pluginInstall', 'pluginCancel', 'pluginSetEnabled', 'pluginRemove', 'embedImage', 'openEmbedLink', 'windowReady', 'reportEmbedError', 'pluginTryInSafeMode',

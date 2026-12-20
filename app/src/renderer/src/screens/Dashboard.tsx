@@ -1,7 +1,7 @@
 // The Dashboard (SPEC §16.10.1): unread and unsent, Sync Now with its cost,
 // the agents, the wallets, and recent refusals and errors in plain words.
 import { useEffect, useState } from 'react';
-import { agentsSharePayer, meadow, shortAddress, time, useAction, useCopy, when } from '../lib.tsx';
+import { agentsSharePayer, meadow, shortAddress, useAction, useCopy, when } from '../lib.tsx';
 import type { ScreenProps } from '../App.tsx';
 import { TopOff } from './Wallets.tsx';
 import { ClubHeldNotice } from './Alumni.tsx';
@@ -120,7 +120,7 @@ export function Dashboard({ state, go, balances, reloadBalances }: ScreenProps) 
           <table>
             <tbody>
               {state.problems.slice(0, 8).map((p, i) => (
-                <tr key={i}><td className="small muted" style={{ whiteSpace: 'nowrap' }}>{time(p.at)}</td><td>{p.text}</td></tr>
+                <tr key={i}><td className="small muted" style={{ whiteSpace: 'nowrap' }}>{when(p.at)}</td><td>{p.text}</td></tr>
               ))}
             </tbody>
           </table>

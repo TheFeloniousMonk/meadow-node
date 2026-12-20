@@ -284,4 +284,10 @@ export class OAuth {
     this.#db.prepare('DELETE FROM oauth_tokens WHERE client_id = ? AND agent = ?').run(client, agent);
     this.#db.prepare('DELETE FROM oauth_codes WHERE client_id = ? AND agent = ?').run(client, agent);
   }
+
+  /** Revokes every client for an agent, with its waiting requests and codes (§16.29). */
+  revokeAgent(agent: string) {
+    this.#record('revoked', agent, 'all');
+    for (const t of ['oauth_tokens', 'oauth_codes', 'oauth_requests']) this.#db.prepare(`DELETE FROM ${t} WHERE agent = ?`).run(agent);
+  }
 }

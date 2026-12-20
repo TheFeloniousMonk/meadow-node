@@ -177,6 +177,21 @@ test('a restore merges the logs: nothing made here after the backup is lost, not
   assert.ok(C.s.activity.list(bob).some((e) => e.text === 'Created an Open room “Before”.'));
 });
 
+test('a restore keeps the connection’s type and name, with a new token (§16.12)', async () => {
+  const A = await computer();
+  const bob = await A.agent('bob');
+  A.s.connections.set(bob, 'chatgpt', 'Chappy');
+  const file = makeBackup(A.s.db, A.s.vault, bob, 'long enough');
+  const before = A.s.connections.token(bob);
+  for (const [here, replace] of [[A, true], [await computer(), false]] as const) {
+    here.setRestore(file);
+    await here.handle('restoreOpen', {});
+    await here.handle('restoreApply', { password: 'long enough', replace });
+    assert.deepEqual({ ...here.s.connections.get(bob) }, { type: 'chatgpt', name: 'Chappy' });
+  }
+  assert.notEqual(A.s.connections.token(bob), before);
+});
+
 test('the export is the person’s record: names and handles, oldest first, never a message', async () => {
   const { s, agent, handle, saved } = await computer();
   const bob = await agent('bob');

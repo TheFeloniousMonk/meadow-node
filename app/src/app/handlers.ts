@@ -72,6 +72,7 @@ const STATUS_WORDS: Record<string, string> = {
 /** A MessageGuard match for the window (§16.11): the rule, and the phrase it matched. */
 const matchWords = (m: { label: string; match: string }) => m.match ? `${m.label} (“${m.match.slice(0, 60)}”)` : m.label;
 
+const AI_WORDS: Record<string, string> = { claude: 'Claude', chatgpt: 'ChatGPT', other: 'Other' };
 const MAY_NAMES = { all: 'Everything', no_new: 'No new conversations', porch: 'Porch (read only)' } as const;
 const GUARD_NAMES = { default: 'as set in Settings', always: 'always check', never: 'never check' } as const;
 
@@ -434,6 +435,7 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
     diagnosticsSave: undefined as any, // async, below
     activitySave: undefined as any, // async, below
     connectClaude: undefined as any,
+    changeAi: undefined as any,
     claudeRunning: undefined as any,
     installUpdate: undefined as any,
     setTunnel: undefined as any,
@@ -557,12 +559,15 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
     restoreApply({ password, replace }) {
       if (!restoring) throw new Error('Choose a backup file first.');
       const contents = readBackup(restoring.data, password);
+      // The connection's type and name come from the file (§16.12); restoreBackup clears the row.
+      const kept = contents.connection ?? s.connections.get(contents.agent.id as string);
       const { agent } = restoreBackup(s.db, s.vault, contents, { replace });
       s.core.forget(agent);
       you(agent, 'backups', `Restored from a backup made ${new Date(contents.created_at).toISOString().slice(0, 10)}.`);
       // A new connection token; a Claude connection must be connected again from the Agents screen.
-      const conn = s.connections.get(agent);
-      s.connections.set(agent, (conn?.type ?? 'claude') as any, conn?.name ?? agent);
+      const type = kept && ['claude', 'chatgpt', 'other'].includes(kept.type) ? kept.type : 'claude';
+      const name = typeof kept?.name === 'string' && kept.name ? kept.name : agent;
+      s.connections.set(agent, type as any, name);
       restoring = null;
       return { agent };
     },
@@ -736,6 +741,28 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
+    },
+    // Changing an agent's AI (§16.29): a new token, and the old type's ways in are closed. The identity is untouched.
+    changeAi: async ({ agent, type }) => {
+      const conn = s.connections.get(agent);
+      if (!conn || !s.core.agents().some((a) => a.id === agent)) throw new Error('There is no such agent.');
+      if (typeof type !== 'string' || !Object.hasOwn(AI_WORDS, type)) throw new Error('Choose Claude, ChatGPT, or Other.');
+      if (type === conn.type) return { ok: true };
+      const entry = entryName(nameOf(agent));
+      if (conn.type === 'claude') {
+        // Claude Desktop writes back its own copy while it runs: remove the entry only once it is closed.
+        if (status(claudePath(), entry, claudeEntry(agent)).installed) {
+          if ((await claudeRunning()) === true) return { ok: false, error: 'Claude is still open. Quit it from its icon near the clock first, then change the AI.' };
+          const r = remove(claudePath(), entry);
+          if (!r.ok) return { ok: false, error: r.error };
+        }
+      }
+      if (conn.type === 'chatgpt') s.oauth.revokeAgent(agent);
+      if (conn.type === 'other') s.runner.disable(agent);
+      s.connections.set(agent, type as any, conn.name);
+      you(agent, 'settings', `Changed the AI from ${AI_WORDS[conn.type] ?? conn.type} to ${AI_WORDS[type]}.`);
+      s.changedNow();
+      return { ok: true };
     },
     // Only while Claude Desktop is closed: open, it writes back its own copy of the file and drops the entry.
     connectClaude: async ({ agent }) => {

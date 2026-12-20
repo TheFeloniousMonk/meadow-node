@@ -74,6 +74,11 @@ export class Runner {
       .run(agent, c.enabled ? 1 : 0, c.provider, endpoint, c.model.trim(), key, JSON.stringify(c.rooms), Date.now());
   }
 
+  /** Turns the runner off, keeping its settings and key (§16.29). */
+  disable(agent: string) {
+    this.#db.prepare('UPDATE runners SET enabled = 0, updated_at = ? WHERE agent = ?').run(Date.now(), agent);
+  }
+
   log(agent: string, limit = 20): { at: number; text: string }[] {
     return this.#db.prepare('SELECT at, text FROM runner_log WHERE agent = ? ORDER BY seq DESC LIMIT ?').all(agent, limit) as any[];
   }

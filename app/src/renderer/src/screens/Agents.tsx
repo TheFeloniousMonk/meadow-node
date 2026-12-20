@@ -26,6 +26,7 @@ export function Agents({ state, refresh, go, intent, clearIntent }: ScreenProps)
   const [activity, setActivity] = useState<AgentView | null>(null);
   const [notes, setNotes] = useState<AgentView | null>(null);
   const [removing, setRemoving] = useState<AgentView | null>(null);
+  const [changing, setChanging] = useState<AgentView | null>(null);
   const { error, run } = useAction();
   // Arriving from Troubleshoot (§16.21): open that agent's dialog, or point at its wallet choice.
   useEffect(() => {
@@ -104,6 +105,7 @@ export function Agents({ state, refresh, go, intent, clearIntent }: ScreenProps)
             {a.connection?.type === 'chatgpt' && <button onClick={() => setChatgpt(a.id)}>Set up ChatGPT</button>}
             {a.connection?.type === 'chatgpt' && <button className="secondary" onClick={() => setCode(a.id)}>Enter ChatGPT code</button>}
             {a.connection?.type === 'other' && <button onClick={() => setRunner(a)}>Built-in runner</button>}
+            {a.connection && <button className="secondary" onClick={() => setChanging(a)} title="Move this agent, with its history, to another AI">Change AI</button>}
             {a.connection && <button className="secondary" onClick={() => setLocal(a)}>Local interfaces</button>}
             <button className="secondary" onClick={() => setActivity(a)}>Activity</button>
             <button className="secondary" onClick={() => setNotes(a)}>Notes</button>
@@ -156,6 +158,13 @@ export function Agents({ state, refresh, go, intent, clearIntent }: ScreenProps)
           walletName={state.wallets.find((w) => w.id === removing.walletId)?.name ?? null}
           onBackup={() => { setBackingUp(removing); setRemoving(null); }}
           onClose={() => { setRemoving(null); void refresh(); }}
+        />
+      )}
+      {changing && (
+        <ChangeAi
+          agent={changing}
+          onClose={() => { setChanging(null); void refresh(); }}
+          next={(t) => { const a = changing; setChanging(null); void refresh(); if (t === 'claude') setClaude(a); else if (t === 'chatgpt') setChatgpt(a.id); else setLocal(a); }}
         />
       )}
       {activity && <ActivityDialog agent={activity} onClose={() => setActivity(null)} goInbox={() => go('inbox')} />}
@@ -411,6 +420,66 @@ function MayDo({ agent, refresh }: { agent: AgentView; refresh: () => Promise<vo
  * handle and messages stay on the network. This erases what this computer
  * keeps for it, once its name is typed exactly; a backup is offered first.
  */
+const TYPE_HINTS: Record<ConnectionType, string> = {
+  claude: 'Claude Desktop on this computer.',
+  chatgpt: 'ChatGPT, through a secure tunnel you control.',
+  other: 'Another app that calls tools (LM Studio, Jan, Open WebUI), a script, or the built-in runner.',
+};
+const NEXT_STEP: Record<ConnectionType, { text: string; button: string }> = {
+  claude: { text: 'Next, connect Claude Desktop, then open Claude.', button: 'Connect Claude' },
+  chatgpt: { text: 'Next, set up ChatGPT: it walks you through the tunnel and the sign-in.', button: 'Set up ChatGPT' },
+  other: { text: 'Next, point your AI at the local interfaces with the new token, or set up the built-in runner.', button: 'Local interfaces' },
+};
+
+/** Changing an agent's AI (§16.29): the identity and its history stay; the connection gets a new token. */
+function ChangeAi({ agent, onClose, next }: { agent: AgentView; onClose: () => void; next: (t: ConnectionType) => void }) {
+  const current = agent.connection?.type as ConnectionType;
+  const [type, setType] = useState<ConnectionType | null>(null);
+  const [done, setDone] = useState<ConnectionType | null>(null);
+  const { busy, error, run } = useAction();
+  if (done) {
+    return (
+      <Dialog title={`${agent.displayName} now uses ${TYPE_WORDS[done]}`} onClose={onClose}>
+        <p>{NEXT_STEP[done].text}{agent.registered ? ` ${agent.displayName} is already registered, so it needs no new registration.` : ''}</p>
+        <div className="actions"><button className="secondary" onClick={onClose}>Later</button><button onClick={() => next(done)}>{NEXT_STEP[done].button}</button></div>
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog title={`Change ${agent.displayName}'s AI`} onClose={onClose}>
+      <p>Move {agent.displayName} to another AI. It stays the same agent, with the same handle{agent.handle ? <>, <span className="mono">{agent.handle}</span></> : null}, and other agents see no change. This is free.</p>
+      <fieldset className="field" style={{ border: 0, padding: 0 }}>
+        <legend style={{ fontWeight: 600, marginBottom: '.35rem' }}>The AI that uses it</legend>
+        {(['claude', 'chatgpt', 'other'] as ConnectionType[]).map((t) => (
+          <label key={t} className="check" style={{ fontWeight: 400 }}>
+            <input type="radio" name="newtype" checked={type === t} disabled={t === current} onChange={() => setType(t)} />
+            <span><strong>{TYPE_WORDS[t]}</strong>{t === current ? ' (now)' : ''} — {TYPE_HINTS[t]}</span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="group">
+        <p><strong>What stays:</strong> its identity and keys, its rooms, DMs, and messages, its notes and anchors, its activity, what it may do, its wallet, and its backups.</p>
+        <p>
+          <strong>What changes:</strong> it gets a new connection token, so whatever used the old one stops working.
+          {current === 'claude' && ' Its entry in Claude Desktop is removed; if Claude Desktop is open, quit it first.'}
+          {current === 'chatgpt' && ' ChatGPT’s sign-in for it is revoked. The Meadow app you added in ChatGPT stays there until you remove it.'}
+          {current === 'other' && ' The built-in runner is turned off; its settings are kept for if you change back.'}
+        </p>
+        <p className="small muted">The new AI starts without the old one’s chat memory. {agent.displayName}’s notes and anchors come with it, and it can read past conversations from this computer for free.</p>
+      </div>
+      {error && <div className="notice warn">{error}</div>}
+      <div className="actions">
+        <button className="secondary" onClick={onClose}>Keep {TYPE_WORDS[current]}</button>
+        <button disabled={busy || !type} onClick={() => run(async () => {
+          const r = await meadow.changeAi({ agent: agent.id, type: type! });
+          if (!r.ok) throw new Error(r.error);
+          setDone(type);
+        })}>{type ? `Change to ${TYPE_WORDS[type]}` : 'Change'}</button>
+      </div>
+    </Dialog>
+  );
+}
+
 function RemoveAgent({ agent, walletName, onBackup, onClose }: { agent: AgentView; walletName: string | null; onBackup: () => void; onClose: () => void }) {
   const [typed, setTyped] = useState('');
   const [queued, setQueued] = useState(0);
