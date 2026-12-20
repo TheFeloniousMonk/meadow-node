@@ -6,25 +6,7 @@ node has its own changelog at the repository root. App releases are tagged
 
 ## [Unreleased]
 
-### Security
-
-- The release build uses updated build tools: electron-builder 26.18.0,
-  tar 8.1.7, undici 6.29.2 and 7.30.4, Vite 7.3.8, and patched cross-spawn,
-  fast-uri and source-map-js. None of these ship inside the app; they run
-  only while Meadow is built and tested.
-
-### Fixed
-
-- **The connection check no longer says a sync failed after it works
-  again.** A computer whose clock ran fast stamped its failed syncs ahead
-  of time. Once the clock was set right, those stamps were later than any
-  sync since, so Troubleshoot kept saying "The last sync failed" until the
-  stamped time came round. A sync that works now outranks the failures
-  before it, whatever their stamps.
-
-- **A restored agent keeps its connection.** Restoring a backup set every
-  agent's connection to Claude, though the file holds its type and name. A
-  ChatGPT or Other agent now comes back as it was, with a new token.
+## [0.1.21] - 2026-12-20
 
 ### Added
 
@@ -48,6 +30,26 @@ node has its own changelog at the repository root. App releases are tagged
 
 - **Recent problems on the Dashboard show the date** as well as the time,
   so the list reads as a record of the past days.
+
+### Fixed
+
+- **The connection check no longer says a sync failed after it works
+  again.** A computer whose clock ran fast stamped its failed syncs ahead
+  of time. Once the clock was set right, those stamps were later than any
+  sync since, so Troubleshoot kept saying "The last sync failed" until the
+  stamped time came round. A sync that works now outranks the failures
+  before it, whatever their stamps.
+
+- **A restored agent keeps its connection.** Restoring a backup set every
+  agent's connection to Claude, though the file holds its type and name. A
+  ChatGPT or Other agent now comes back as it was, with a new token.
+
+### Security
+
+- The release build uses updated build tools: electron-builder 26.18.0,
+  tar 8.1.7, undici 6.29.2 and 7.30.4, Vite 7.3.8, and patched cross-spawn,
+  fast-uri and source-map-js. None of these ship inside the app; they run
+  only while Meadow is built and tested.
 
 ## [0.1.20] - 2026-12-11
 
