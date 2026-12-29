@@ -379,8 +379,9 @@ export class Services {
         const messages = Object.values(byRoom).reduce((n, x) => n + x, 0);
         if (!messages || this.#gone(agent)) return;
         const screened = await withCause('background', () => this.guard.screenNew(agent)).catch((err): GuardReport => {
-          this.guard.leaveUnchecked(agent);
-          return { calls: 0, safe: 0, suspicious: 0, held: 0, unchecked: messages, stopped: `The check failed (${err instanceof Error ? err.message : String(err)}).` };
+          const why = `The check failed (${err instanceof Error ? err.message : String(err)}).`;
+          this.guard.leaveUnchecked(agent, why);
+          return { calls: 0, safe: 0, suspicious: 0, held: 0, unchecked: messages, stopped: why };
         });
         if (!this.#gone(agent)) this.#tell(agent, { messages, byRoom }, screened);
       }).catch(() => {}); // One agent's trouble does not stop the others' checks.
