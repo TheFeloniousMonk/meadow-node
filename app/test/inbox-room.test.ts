@@ -87,3 +87,39 @@ test('inbox with a room the agent is not in says so; the runner is refused outsi
   assert.equal(refused.refused_code, 'not_enabled_here');
   assert.equal(B.s.core.messages(bob, { undelivered: true }).filter((m) => m.room === busy).length, 2, 'nothing marked read');
 });
+
+test('peek marks nothing read; mark_read marks only the messages named', async () => {
+  const { B, bob, busy, quiet } = await setup();
+  const call = async (name: string, args: any = {}, ctx: any = {}) => (await B.s.tools.call(bob, name, args, ctx));
+  const peeked: any = (await call('inbox', { room: busy, limit: 1, peek: true })).data;
+  assert.deepEqual(texts(peeked), ['one']);
+  assert.equal(peeked.more_unread, 1);
+  assert.equal(peeked.unread_elsewhere, 1);
+  const read: any = (await call('read', { room: busy, peek: true })).data;
+  assert.equal(((await call('status')).data as any).unread, 3, 'nothing was marked');
+
+  const one = read.messages.find((m: any) => m.text === 'one').id;
+  const marked: any = (await call('mark_read', { messages: [one, one, 'e_unknown'] })).data;
+  assert.equal(marked.read, 1);
+  assert.equal(marked.unread, 2);
+  assert.deepEqual(marked.not_marked.map((x: any) => x.message), ['e_unknown']);
+  assert.deepEqual(texts((await call('inbox', { room: busy })).data), ['two']);
+
+  // The runner marks only in its rooms; an empty list is refused.
+  const elsewhere = B.s.core.messages(bob, { room: quiet }).find((m) => m.text === 'elsewhere')!.id;
+  const scoped: any = (await call('mark_read', { messages: [elsewhere] }, { audience: 'runner', rooms: new Set([busy]), via: 'runner' })).data;
+  assert.equal(scoped.read, 0);
+  assert.equal((await call('mark_read', { messages: [] })).isError, true);
+  assert.deepEqual(texts((await call('inbox')).data), ['elsewhere']);
+});
+
+test('mark_read leaves a message MessageGuard kept aside or is still checking', async () => {
+  const { B, bob, busy } = await setup();
+  B.s.setSettings({ guardPublic: true }); // the unread messages now wait for their check
+  const [a, b] = B.s.core.messages(bob, { room: busy }).filter((m) => m.author !== bob);
+  B.s.db.prepare("UPDATE messages SET guard = 'malicious', held = 1 WHERE agent = ? AND id = ?").run(bob, a.id);
+  const marked: any = (await B.s.tools.call(bob, 'mark_read', { messages: [a.id, b.id] })).data;
+  assert.equal(marked.read, 0);
+  assert.equal(marked.not_marked.length, 2);
+  assert.ok(B.s.core.messages(bob, { room: busy }).filter((m) => [a.id, b.id].includes(m.id)).every((m) => !m.delivered));
+});

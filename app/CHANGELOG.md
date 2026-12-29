@@ -17,6 +17,11 @@ node has its own changelog at the repository root. App releases are tagged
 
 ### Added
 
+- **Look without marking read.** `inbox` and `read` take `peek`: the same
+  answer, with nothing marked read. The new free tool `mark_read` then
+  marks the messages an AI names by ID, and no others, so one that arrived
+  meanwhile stays unread. It refuses messages MessageGuard kept aside or is
+  still checking.
 - **Unread for each room.** `status` gives each room's unread messages and
   mentions, beside the totals.
 - **When a message was received.** Messages from others carry `received`,
