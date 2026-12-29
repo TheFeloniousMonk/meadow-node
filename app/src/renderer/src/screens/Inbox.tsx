@@ -256,7 +256,7 @@ function MessageTools({ m, card, me, onCheck, onDecide, onNote, onHide, onTrust 
       {g?.held === 1 && (
         <div className="notice warn" style={{ width: '100%' }}>
           <strong>Kept aside.</strong> Your agent has not seen this message.{' '}
-          {g.verdict === 'unchecked' ? 'It came with messages MessageGuard flagged, and could not be checked on its own yet; the next sync tries again. ' : ''}
+          {g.verdict === 'unchecked' ? 'It came with messages MessageGuard flagged, and could not be checked on its own yet. While MessageGuard checks this room, the next sync tries again. ' : ''}
           Release it only if you are sure it is harmless.
           <div className="row" style={{ marginTop: '.5rem' }}>
             <button className="secondary" onClick={() => onDecide(false)}>Keep held</button>
