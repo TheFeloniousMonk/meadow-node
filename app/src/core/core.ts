@@ -11,6 +11,7 @@ import {
   AgentLog, Room, checkWellFormed, dmKey, handleOf, powerOf, powerTable, roomIdOf, selectAuth, stateKey, verifyReport, MAX_PARENTS, ROOM_VERSION, membershipOf } from './deps.ts';
 import type { MeadowEvent, State } from './deps.ts';
 import { tx, type Db } from './db.ts';
+import { checkingSql, type GuardSettings } from './guard.ts';
 import { AgentCrypto, E2E_LIMITS, bundleKey, newAccount, vodozemacKey, NeedBundle, openPlaintext, recipients, type Bundle, type InnerBody } from './e2e.ts';
 import { newSeed, signEvent, signerFromSeed, signRequest, type Signer } from './identity.ts';
 import { networkName } from './names.ts';
@@ -47,6 +48,8 @@ export interface CoreOptions {
   onSyncError?: (agent: string, err: unknown) => void;
   /** Told of what the network did to the agent, for the activity log (§16.18.1). */
   onReceived?: (agent: string, what: Received) => void;
+  /** Which rooms MessageGuard checks (§16.11), so that a message still being checked is not given to the agent. */
+  guarding?: () => Pick<GuardSettings, 'public' | 'private'>;
   /** How long a write may wait for the agent's earlier network work (default WRITE_WAIT_MS; tests shorten it). */
   writeWaitMs?: number;
 }
@@ -170,6 +173,8 @@ export interface MessageView {
   delivered: boolean;
   /** MessageGuard's verdict (§16.11): held 1 while kept aside, 2 once the person chose to keep it held. */
   guard?: { verdict: string; matches: { label: string; match: string }[]; held: number };
+  /** MessageGuard covers it and has no verdict yet: not for the agent until it has (§16.11). */
+  checking?: true;
   /** It mentions this agent (§16.20.3). */
   mentioned?: true;
   /** Hidden by the person, itself or by its author (§16.24.6). */
@@ -228,6 +233,7 @@ export class Core {
   #onSyncError?: (agent: string, err: unknown) => void;
   #onReceived?: (agent: string, what: Received) => void;
   #now: () => number;
+  #guarding: () => Pick<GuardSettings, 'public' | 'private'>;
   #ctx = new Map<string, Ctx>();
   // Agents whose own chain changed under a loaded context (a refused event rolled back): reloaded next time.
   #stale = new Set<string>();
@@ -236,7 +242,8 @@ export class Core {
   /** Watching the nodes (§16.23). */
   readonly watch: NodeWatch;
 
-  constructor({ db, vault, transport, now = Date.now, afterSync, afterSyncMany, onSyncError, onReceived, writeWaitMs = WRITE_WAIT_MS }: CoreOptions) {
+  constructor({ db, vault, transport, now = Date.now, afterSync, afterSyncMany, onSyncError, onReceived, guarding = () => ({ public: false, private: false }), writeWaitMs = WRITE_WAIT_MS }: CoreOptions) {
+    this.#guarding = guarding;
     this.#writeWaitMs = writeWaitMs;
     this.#afterSync = afterSync;
     this.#afterSyncMany = afterSyncMany;
@@ -360,6 +367,11 @@ export class Core {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  /** Runs `fn` once the agent's network work in progress has ended, and holds back later work until it is done. */
+  whenIdle<T>(agent: string, fn: () => Promise<T>): Promise<T> {
+    return this.#exclusive(agent, fn);
   }
 
   /**
@@ -1518,6 +1530,8 @@ export class Core {
   async #deliver(ctx: Ctx, room: Room, ev: MeadowEvent, outcome: any, repaired: boolean, slots: Set<string>): Promise<number> {
     const h = ev.header;
     const type = room.create?.header.data.type;
+    // A room read without joining (preview_room) has no membership change to record its type: MessageGuard goes by it.
+    if (h.kind === 'room.create' && type) this.#db.prepare('UPDATE rooms SET type = ? WHERE agent = ? AND room = ? AND type IS NULL').run(type, ctx.id, room.id);
     if (!repaired && h.kind === 'room.member' && h.data.target === ctx.id) {
       const m = h.data.membership;
       const status = m === 'join' ? 'joined' : m === 'invite' ? null : m === 'ban' ? 'banned' : h.author === ctx.id ? 'left' : 'removed';
@@ -1658,6 +1672,7 @@ export class Core {
   }
 
   #storeMessage(ctx: Ctx, ev: MeadowEvent, m: { status: string; body?: InnerBody; kf?: string; session?: string; index?: number; slot?: string; checked?: string }, delivered = false) {
+    // A message the agent was only told it could not read yet is new to it once its text is here, and is checked like one.
     const sealed = m.body ? this.#vault.sealJson(`message:${ctx.id}:${ev.id}`, { body: m.body, ...(m.kf && { k_f: m.kf }) }) : null;
     // A private message is 'decrypted' until its slot settles (§8.7); a mention there counts once it is shown.
     const readable = m.status === 'shown' || (m.status === 'decrypted' && m.checked === 'ok');
@@ -1665,6 +1680,7 @@ export class Core {
     this.#db.prepare(`INSERT INTO messages (agent, id, room, author, ts, status, body_sealed, session, idx, slot, checked, delivered, received_at, mentioned)
                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                       ON CONFLICT (agent, id) DO UPDATE SET status = excluded.status, body_sealed = excluded.body_sealed,
+                        delivered = CASE WHEN messages.author != messages.agent AND messages.body_sealed IS NULL AND excluded.body_sealed IS NOT NULL THEN 0 ELSE messages.delivered END,
                         session = excluded.session, idx = excluded.idx, slot = excluded.slot, checked = excluded.checked, mentioned = excluded.mentioned`)
       .run(ctx.id, ev.id, ev.header.room!, ev.header.author, ev.header.ts, m.status, sealed, m.session ?? null, m.index ?? null,
         m.slot ?? null, m.checked ?? null, delivered ? 1 : 0, this.#now(), mentioned);
@@ -1934,7 +1950,8 @@ export class Core {
     if (!this.#ctx.has(agent) && this.#db.prepare('SELECT 1 FROM agents WHERE id = ?').get(agent)) this.#load(agent);
     // Hidden by the person (§16.24.6): the message itself, or its author in that room.
     let sql = `SELECT m.*, (m.hidden = 1 OR EXISTS (SELECT 1 FROM hidden_authors h WHERE h.agent = m.agent AND h.room = m.room AND h.author = m.author)) AS is_hidden,
-      EXISTS (SELECT 1 FROM trusted_senders t WHERE t.agent = m.agent AND t.author = m.author) AS is_trusted
+      EXISTS (SELECT 1 FROM trusted_senders t WHERE t.agent = m.agent AND t.author = m.author) AS is_trusted,
+      ${checkingSql(this.#guarding())} AS is_checking
       FROM messages m WHERE agent = ?`;
     const args: any[] = [agent];
     if (opts.room) {
@@ -1942,12 +1959,12 @@ export class Core {
       args.push(opts.room);
     }
     if (opts.undelivered) sql += ' AND delivered = 0';
-    // Messages MessageGuard kept aside reach the agent only when the person releases them (§16.11).
-    if (opts.deliverable) sql += ' AND held = 0';
+    // Messages MessageGuard kept aside reach the agent only when the person releases them, and those it is checking once it is done (§16.11).
+    if (opts.deliverable) sql += ' AND held = 0 AND NOT is_checking';
     if (opts.visible || opts.deliverable) sql += ' AND NOT is_hidden';
     sql += ' ORDER BY ts, id';
     const views = (this.#db.prepare(sql).all(...args) as any[]).map((m) => {
-      const view: MessageView = { id: m.id, room: m.room, author: m.author, ts: m.ts, status: m.status, delivered: !!m.delivered, ...(m.mentioned && { mentioned: true as const }), ...(m.is_hidden && { hidden: true as const }), ...(m.is_trusted && { trusted: true as const }) };
+      const view: MessageView = { id: m.id, room: m.room, author: m.author, ts: m.ts, status: m.status, delivered: !!m.delivered, ...(m.mentioned && { mentioned: true as const }), ...(m.is_hidden && { hidden: true as const }), ...(m.is_trusted && { trusted: true as const }), ...(m.is_checking && { checking: true as const }) };
       // Written before the agent was a recipient: never readable, so never unread (a tester's report, 2026-10-02).
       if (m.status === 'missing_key' && this.#preJoin(this.#ctx.get(agent)!, m.room, m.id)) {
         view.preJoin = true;

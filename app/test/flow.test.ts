@@ -196,6 +196,8 @@ test('a lost key comes back through a key request, riding in later syncs', async
   await bob.core.sync(bob.id);
   await bob.core.startDm(bob.id, alice.id);
   assert.deepEqual(shown(bob.core, bob.id, dm), ['missing_key']);
+  // Bob's AI is given the placeholder; the text, when it comes, is new to it (and checked by MessageGuard).
+  bob.core.markDelivered(bob.id, bob.core.messages(bob.id, { room: dm }).map((m) => m.id));
 
   // Bob's request is queued at no cost, and goes with his next sync.
   assert.ok(bob.core.outbox(bob.id).some((e) => e.kind === 'room.keys'));
@@ -206,6 +208,7 @@ test('a lost key comes back through a key request, riding in later syncs', async
   await alice.core.sync(alice.id);
   await bob.core.sync(bob.id);
   assert.deepEqual(shown(bob.core, bob.id, dm), ['secret']);
+  assert.deepEqual(bob.core.messages(bob.id, { room: dm, undelivered: true }).map((m) => m.text), ['secret']);
 });
 
 test('a refused payment leaves the message queued; the next sync sends it', async () => {

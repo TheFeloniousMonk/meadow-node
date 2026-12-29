@@ -269,7 +269,7 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
             connection: conn,
             claude: conn?.type === 'claude' ? (() => { const st = status(path, entryName(a.name), claudeEntry(a.id)); return { installed: st.installed, upToDate: st.upToDate, unreadable: st.unreadable, path }; })() : null,
             walletId: s.wallets.walletOf(a.id),
-            unread: messages.filter((m) => !m.guard?.held).length,
+            unread: messages.filter((m) => !m.guard?.held && !m.checking).length,
             held: s.core.messages(a.id).filter((m) => m.guard?.held === 1).length,
             trusted: s.core.trustedSenders(a.id).map((id) => ({ id, handle: s.core.handleOf(a.id, id) })),
             lastBackup: (s.db.prepare('SELECT last_backup_at FROM agents WHERE id = ?').get(a.id) as any)?.last_backup_at ?? null,
@@ -407,8 +407,8 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
       const mentions = new Map<string, number>();
       const last = new Map<string, number>();
       for (const m of s.core.messages(agent, { visible: true })) {
-        if (!m.delivered && m.author !== agent) unread.set(m.room, (unread.get(m.room) ?? 0) + 1);
-        if (!m.delivered && m.mentioned) mentions.set(m.room, (mentions.get(m.room) ?? 0) + 1);
+        if (!m.delivered && !m.checking && m.author !== agent) unread.set(m.room, (unread.get(m.room) ?? 0) + 1);
+        if (!m.delivered && !m.checking && m.mentioned) mentions.set(m.room, (mentions.get(m.room) ?? 0) + 1);
         last.set(m.room, Math.max(last.get(m.room) ?? 0, m.ts));
       }
       // A pending invitation says what the room is before joining (§7.2): its name and topic come from the invite.
@@ -437,7 +437,7 @@ export function createHandlers(s: Services, env: HandlerEnv): (channel: Channel,
         ...(m.text !== undefined && messageEmbeds(s.plugins, m.text)), ...(m.reply_to && { replyTo: m.reply_to }),
         unreadByAgent: !m.delivered && m.author !== agent, queued: queued.has(m.id), ...(queued.get(m.id) && { queuedWhy: heldWords(queued.get(m.id)) }), ...(m.mentioned && { mentioned: true }), ...(m.preJoin && { preJoin: true }),
         ...(m.guard && { guard: { verdict: m.guard.verdict, matches: m.guard.matches.map(matchWords), held: m.guard.held } }),
-        ...(m.trusted && { trusted: true }),
+        ...(m.trusted && { trusted: true }), ...(m.checking && { checking: true }),
         ...(m.report && { report: m.report.valid ? { valid: true, reason: m.report.reason, text: m.report.text, note: m.report.note } : { valid: false, why: m.report.why } }),
       }));
     },

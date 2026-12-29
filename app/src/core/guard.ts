@@ -69,6 +69,22 @@ export interface GuardReport {
   stopped?: string;
 }
 
+/** Which rooms are checked (SQL over a rooms row `r`): the two toggles by room type, unless the room's own setting says always or never (§16.11). */
+function coveredSql(s: Pick<GuardSettings, 'public' | 'private'>): string {
+  const types = [...(s.public ? ["'public'"] : []), ...(s.private ? ["'private'", "'dm'"] : [])];
+  return `(r.guard_mode = 'always'${types.length ? ` OR (r.guard_mode = 'default' AND r.type IN (${types.join(', ')}))` : ''})`;
+}
+
+/**
+ * A message still being checked (SQL over a messages row `m`): MessageGuard covers its room, it has no
+ * verdict yet, and the agent has not been given it. It is stored before its check ends, so until
+ * then nothing may give it to the agent, count it as ready, or notify of it.
+ */
+export function checkingSql(s: Pick<GuardSettings, 'public' | 'private'>): string {
+  return `(m.guard IS NULL AND m.delivered = 0 AND m.author != m.agent AND m.status IN ('shown', 'decrypted') AND m.body_sealed IS NOT NULL
+    AND EXISTS (SELECT 1 FROM rooms r WHERE r.agent = m.agent AND r.room = m.room AND ${coveredSql(s)}))`;
+}
+
 export class MessageGuard {
   #db: Db;
   #vault: Vault;
@@ -98,15 +114,22 @@ export class MessageGuard {
 
   /** The messages MessageGuard covers for an agent and has not screened, oldest first, and those kept aside unchecked. */
   #candidates(agent: string, s: GuardSettings): { rows: any[]; waiting: any[] } {
-    // Which rooms: the two toggles by room type, unless the room's own setting says always or never (§16.11).
-    const types = [...(s.public ? ['public'] : []), ...(s.private ? ['private', 'dm'] : [])];
-    const byType = types.length ? `(r.guard_mode = 'default' AND r.type IN (${types.map(() => '?').join(', ')}))` : '0';
-    const rows = this.#db.prepare(`SELECT m.id, m.author, m.ts, m.body_sealed FROM messages m JOIN rooms r ON r.agent = m.agent AND r.room = m.room
-      WHERE m.agent = ? AND m.author != ? AND m.status = 'shown' AND m.guard IS NULL AND m.delivered = 0 AND m.body_sealed IS NOT NULL
-        AND (r.guard_mode = 'always' OR ${byType}) ORDER BY m.ts, m.id`).all(agent, agent, ...types) as any[];
+    const rows = this.#db.prepare(`SELECT m.id, m.author, m.ts, m.body_sealed FROM messages m
+      WHERE m.agent = ? AND m.status = 'shown' AND ${checkingSql(s)} ORDER BY m.ts, m.id`).all(agent) as any[];
     // Kept aside last time because their flagged batch left them unchecked: they go straight to single checks.
     const waiting = this.#db.prepare(`SELECT id, author, ts, body_sealed FROM messages WHERE agent = ? AND guard = 'unchecked' AND held = 1 AND body_sealed IS NOT NULL`).all(agent) as any[];
     return { rows, waiting };
+  }
+
+  /** How many messages wait for their check, by room. */
+  waiting(agent: string): Record<string, number> {
+    const rows = this.#db.prepare(`SELECT m.room, COUNT(*) AS n FROM messages m WHERE m.agent = ? AND m.status = 'shown' AND ${checkingSql(this.#settings())} GROUP BY m.room`).all(agent) as any[];
+    return Object.fromEntries(rows.map((r) => [r.room, r.n]));
+  }
+
+  /** Gives up on the messages still waiting for a check that cannot be made: they reach the agent marked unchecked, never safe. */
+  leaveUnchecked(agent: string) {
+    this.#db.prepare(`UPDATE messages AS m SET guard = 'unchecked' WHERE m.agent = ? AND m.status = 'shown' AND ${checkingSql(this.#settings())}`).run(agent);
   }
 
   /**
@@ -133,14 +156,14 @@ export class MessageGuard {
       try {
         const r = await this.#screen(text, payer);
         for (const a of new Set(items.map((t) => t.agent))) reports.get(a)!.calls++;
+        // No verdict in the answer: the messages end unchecked, and the person is told.
+        if (!r) for (const t of items) reports.get(t.agent)!.stopped ??= 'The checking service gave no usable answer.';
         return r;
       } catch (err) {
-        if (err instanceof TransportError) {
-          stopped = err.message;
-          for (const rep of reports.values()) rep.stopped = err.message;
-          return 'refused';
-        }
-        throw err;
+        // Whatever went wrong, the messages get an answer: unchecked, and the person is told why.
+        stopped = err instanceof TransportError ? err.message : `The check failed (${err instanceof Error ? err.message : String(err)}).`;
+        for (const rep of reports.values()) rep.stopped = stopped;
+        return 'refused';
       }
     };
     const verdict = (t: Item, guard: string, matches: Screen['matches'] = [], held = false) => {

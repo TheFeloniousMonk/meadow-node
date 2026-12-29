@@ -18,7 +18,7 @@ import { TransportError } from '../core/transport.ts';
 import { Core, SYNC, type SyncReport } from '../core/core.ts';
 import { Connections } from '../core/connections.ts';
 import { ToolHost } from '../core/tools.ts';
-import { GUARD_PATH, GUARD_SERVICE, MessageGuard, readScreen, type GuardReport } from '../core/guard.ts';
+import { checkingSql, GUARD_PATH, GUARD_SERVICE, MessageGuard, readScreen, type GuardReport, type GuardSettings } from '../core/guard.ts';
 import { createLocalServer } from '../server/local.ts';
 import { createPublicServer } from '../server/public.ts';
 import { OAuth } from '../core/oauth.ts';
@@ -72,6 +72,8 @@ export const MENTION_ROOMS_PER_SYNC = 5;
 export const BACKGROUND_TICK_MS = 60_000;
 /** While Event Mode runs (§16.25): often enough that a 1-minute frequency means about a minute, not two. */
 export const EVENT_TICK_MS = 15_000;
+/** A check normally ends with the sync that began it. One left unfinished this long (the app closed, a sync failed) is made again. */
+export const CHECK_GRACE_MS = 2 * 60_000;
 /** How long background receiving leaves out an agent whose request authentication was refused (§16.28). */
 export const AUTH_WAIT_MS = 6 * 60 * 60 * 1000;
 
@@ -122,6 +124,7 @@ export class Services {
   #elsewhereBusy = new Set<string>();
   #notifyText: (title: string, body: string) => void;
   #daily: NodeJS.Timeout | null = null;
+  #checks: NodeJS.Timeout | null = null;
 
   /**
    * Looks for each wallet's USDC on the wrong network (§16.9.2): at most once a minute per
@@ -170,8 +173,8 @@ export class Services {
    * MessageGuard holds waits until the person releases it; muted rooms count too.
    */
   #newMentions(agent: string): MentionNote {
-    const rows = this.db.prepare(`SELECT id, room, author FROM messages WHERE agent = ? AND mentioned = 1 AND mention_notified = 0 AND held = 0 AND author != ?
-      ORDER BY received_at, id`).all(agent, agent) as any[];
+    const rows = this.db.prepare(`SELECT id, room, author FROM messages m WHERE agent = ? AND mentioned = 1 AND mention_notified = 0 AND held = 0 AND author != ?
+      AND NOT ${checkingSql(this.#guardSettings())} ORDER BY received_at, id`).all(agent, agent) as any[];
     if (!rows.length) return { rooms: [], more: 0 };
     const mark = this.db.prepare('UPDATE messages SET mention_notified = 1 WHERE agent = ? AND id = ?');
     for (const r of rows) mark.run(agent, r.id);
@@ -275,10 +278,7 @@ export class Services {
       }
     };
     this.transport = new PortalTransport({ catalog: this.catalog, wallets: this.wallets, payer });
-    const guardSettings = () => {
-      const s = this.effectiveSettings();
-      return { public: s.guardPublic, private: s.guardPrivate, perSyncLimit: s.guardLimit };
-    };
+    const guardSettings = () => this.#guardSettings();
     this.guard = new MessageGuard({
       db: this.db, vault: this.vault, settings: guardSettings,
       screener: async (text, agent) => {
@@ -291,7 +291,7 @@ export class Services {
     this.activity = new Activity({ db: this.db });
     this.notes = new Notes({ db: this.db, vault: this.vault });
     this.core = new Core({
-      db: this.db, vault: this.vault, transport: this.transport,
+      db: this.db, vault: this.vault, transport: this.transport, guarding: guardSettings,
       // Every failed sync, from any path, with where it failed (§16.17.1).
       onSyncError: (agent, err) => {
         const where = syncFailureClass(err);
@@ -346,6 +346,49 @@ export class Services {
     const ahead = this.diagnostics.events({ agent, kinds: ['sync'], limit: 1000 }).filter((e) => e.agent === agent && e.lastAt > okAt).map((e) => `${e.lastAt}:${e.count}`);
     if (ahead.length) this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(`sync_ok_ahead:${agent}`, ahead.join(','));
     else this.db.prepare('DELETE FROM meta WHERE key = ?').run(`sync_ok_ahead:${agent}`);
+    this.#tell(agent, report, screened);
+  }
+
+  /** MessageGuard's settings in force (§16.11). */
+  #guardSettings(): GuardSettings {
+    const s = this.effectiveSettings();
+    return { public: s.guardPublic, private: s.guardPrivate, perSyncLimit: s.guardLimit };
+  }
+
+  /** When each agent's messages were first seen waiting for a check with none under way. */
+  #waitingSince = new Map<string, number>();
+
+  /**
+   * Finishes checks that a sync left undone: the app closed or failed in the middle, or MessageGuard was
+   * turned on with messages unread. Nothing else would, while syncs fail or are off, and the agent is not
+   * given a message still being checked. What cannot be checked reaches it marked unchecked, and the
+   * person is told, as after any sync.
+   */
+  async finishChecks(now = Date.now()) {
+    for (const { id: agent } of this.core.agents()) {
+      if (!Object.keys(this.guard.waiting(agent)).length) {
+        this.#waitingSince.delete(agent);
+        continue;
+      }
+      const since = this.#waitingSince.get(agent) ?? now;
+      this.#waitingSince.set(agent, since);
+      if (now - since < CHECK_GRACE_MS) continue;
+      // After the agent's sync in progress, which checks them itself.
+      await this.core.whenIdle(agent, async () => {
+        const byRoom = this.guard.waiting(agent);
+        const messages = Object.values(byRoom).reduce((n, x) => n + x, 0);
+        if (!messages || this.#gone(agent)) return;
+        const screened = await withCause('background', () => this.guard.screenNew(agent)).catch((err): GuardReport => {
+          this.guard.leaveUnchecked(agent);
+          return { calls: 0, safe: 0, suspicious: 0, held: 0, unchecked: messages, stopped: `The check failed (${err instanceof Error ? err.message : String(err)}).` };
+        });
+        if (!this.#gone(agent)) this.#tell(agent, { messages, byRoom }, screened);
+      }).catch(() => {}); // One agent's trouble does not stop the others' checks.
+    }
+  }
+
+  /** Once new messages are checked: what MessageGuard could not do, the person's notifications, and the runner. */
+  #tell(agent: string, report: Pick<SyncReport, 'messages' | 'byRoom'>, screened: GuardReport) {
     if (screened.stopped) this.db.prepare('INSERT INTO problems (agent, at, kind, text) VALUES (?, ?, ?, ?)').run(agent, Date.now(), 'messageguard', `MessageGuard could not check every new message: ${screened.stopped}`);
     const mentions = this.#newMentions(agent);
     if ((report.messages || mentions.rooms.length) && this.settings().notifications) {
@@ -498,6 +541,13 @@ export class Services {
       setTimeout(() => void this.checkElsewhere().catch(() => {}), 60_000).unref();
       this.#daily = setInterval(() => void this.checkElsewhere({ force: true }).catch(() => {}), 24 * 3600 * 1000);
       this.#daily.unref();
+      let busy = false;
+      this.#checks = setInterval(() => {
+        if (busy) return;
+        busy = true;
+        void this.finishChecks().catch(() => {}).finally(() => (busy = false));
+      }, 60_000);
+      this.#checks.unref();
     }
     // A paused or finished event still needs the clock: to end it on time, and to tell the person.
     if (!iv.enabled && !this.eventMode.view().on) return;
@@ -769,6 +819,7 @@ export class Services {
   stop() {
     if (this.#timer) clearInterval(this.#timer);
     if (this.#daily) clearInterval(this.#daily);
+    if (this.#checks) clearInterval(this.#checks);
     this.server?.close();
     this.publicServer?.close();
     void this.tunnel.stop();

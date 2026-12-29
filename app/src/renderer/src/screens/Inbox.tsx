@@ -155,7 +155,7 @@ export function Inbox({ state, refresh }: ScreenProps) {
                 {!m.mine && !m.authorHandle && <span className="mono small">{m.author.slice(0, 14)}…</span>}
                 <span>{when(m.ts)}</span>
                 {m.mine && (m.queued ? <span className="pill todo" title={m.queuedWhy}>Waiting to send</span> : <span className="pill ok">Sent</span>)}
-                {m.unreadByAgent && <span className="pill todo">Unread by agent</span>}
+                {m.checking ? <span className="pill todo">Being checked by MessageGuard</span> : m.unreadByAgent && <span className="pill todo">Unread by agent</span>}
                 {m.mentioned && <span className="pill mention">Mentions your agent</span>}
               </div>
               {m.replyTo && <ReplyInset target={byId.get(m.replyTo)} me={me?.displayName} onJump={jumpTo} />}

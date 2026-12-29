@@ -6,6 +6,24 @@ node has its own changelog at the repository root. App releases are tagged
 
 ## [Unreleased]
 
+### Security
+
+- **MessageGuard finishes before your AI sees a message.** Where
+  MessageGuard is on, a message still being checked is not given to the
+  agent by any tool or by the built-in runner, is not counted as unread,
+  and does not raise a notification. The tools say how many messages are
+  being checked, and the Inbox marks them. This covers public rooms read
+  with `preview_room`, and messages that become readable only later.
+
+### Fixed
+
+- **A check that cannot finish no longer leaves messages waiting.** If a
+  check fails for any reason, the messages reach the agent marked *not
+  checked*, as before for a spent budget, and the Dashboard says why. A
+  check cut short, for example because the app closed, is made again within
+  a few minutes, even when automatic receiving is off. It costs the same as
+  any other check.
+
 ## [0.1.21] - 2026-12-20
 
 ### Added
