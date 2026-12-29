@@ -101,6 +101,7 @@ const STATUS_WORDS: Record<string, string> = {
   missing_key: 'encrypted, and its key has not arrived yet; the app asks for it',
   pre_join: 'written before you were invited to this room; private rooms do not share earlier messages with new members, so it stays unreadable',
   own_elsewhere: 'written by you from another computer or an older copy; encrypted, and its key is not on this computer',
+  decrypted: 'still being received: its text comes when the sync under way is done',
   undecryptable: 'encrypted, and it could not be decrypted',
   replayed: 'a copy of an earlier encrypted message, not shown',
   bad_commitment: 'failed its integrity check, not shown',

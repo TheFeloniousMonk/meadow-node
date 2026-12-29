@@ -87,7 +87,12 @@ function coveredSql(s: Pick<GuardSettings, 'public' | 'private'>): string {
  */
 export function checkingSql(s: Pick<GuardSettings, 'public' | 'private'>): string {
   return `(m.guard IS NULL AND m.delivered = 0 AND m.author != m.agent AND m.status IN ('shown', 'decrypted') AND m.body_sealed IS NOT NULL
-    AND EXISTS (SELECT 1 FROM rooms r WHERE r.agent = m.agent AND r.room = m.room AND ${coveredSql(s)}))`;
+    AND ${roomCoveredSql(s)})`;
+}
+
+/** Whether MessageGuard checks the room of a message (SQL over a messages row `m`). */
+function roomCoveredSql(s: Pick<GuardSettings, 'public' | 'private'>): string {
+  return `EXISTS (SELECT 1 FROM rooms r WHERE r.agent = m.agent AND r.room = m.room AND ${coveredSql(s)})`;
 }
 
 export class MessageGuard {
@@ -122,7 +127,9 @@ export class MessageGuard {
     const fresh = this.#db.prepare(`SELECT m.id, m.author, m.ts, m.body_sealed, m.held FROM messages m
       WHERE m.agent = ? AND m.status = 'shown' AND ${checkingSql(s)} ORDER BY m.ts, m.id`).all(agent) as any[];
     // Kept aside last time because their flagged batch left them unchecked: they go straight to single checks.
-    const unchecked = this.#db.prepare(`SELECT id, author, ts, body_sealed FROM messages WHERE agent = ? AND guard = 'unchecked' AND held = 1 AND body_sealed IS NOT NULL`).all(agent) as any[];
+    // Not in a room no longer checked: those stay kept aside, for the person to release (§16.11).
+    const unchecked = this.#db.prepare(`SELECT m.id, m.author, m.ts, m.body_sealed FROM messages m
+      WHERE m.agent = ? AND m.guard = 'unchecked' AND m.held = 1 AND m.body_sealed IS NOT NULL AND ${roomCoveredSql(s)}`).all(agent) as any[];
     // Held with no verdict: its batch was flagged, and the app quit before its own check. The batch is not asked about again.
     return { rows: fresh.filter((r) => !r.held), waiting: [...unchecked, ...fresh.filter((r) => r.held)] };
   }
@@ -189,7 +196,12 @@ export class MessageGuard {
       if (last && size + t.text.length + 60 <= GUARD_BATCH_CHARS) last.push(t);
       else batches.push([t]);
     }
-    for (const batch of batches) {
+    // Asked again before each call: checking turned off meanwhile stops at once, and no more text is sent.
+    const covered = (t: Item) => !!this.#db.prepare(`SELECT 1 FROM messages m WHERE m.agent = ? AND m.id = ? AND ${roomCoveredSql(this.#settings())}`).get(t.agent, t.id);
+    for (const all of batches) {
+      // Those no longer covered go to the agent with no verdict, as in any room MessageGuard does not check.
+      const batch = all.filter(covered);
+      if (!batch.length) continue;
       if (stopped) {
         batch.forEach((t) => verdict(t, 'unchecked', [], false, stopped));
         continue;
@@ -214,6 +226,7 @@ export class MessageGuard {
     // A batch that was not safe: each message on its own, up to each agent's limit.
     const singles = new Map<string, number>();
     for (const t of needSingles) {
+      if (!covered(t)) continue; // stays kept aside, for the person
       const n = singles.get(t.agent) ?? 0;
       if (stopped || n >= s.perSyncLimit) {
         verdict(t, 'unchecked', [], true, stopped ?? OVER_LIMIT);

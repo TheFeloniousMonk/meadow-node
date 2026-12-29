@@ -1766,8 +1766,10 @@ export class Core {
       const rows = this.#db.prepare('SELECT id, checked FROM messages WHERE agent = ? AND slot = ? ORDER BY id').all(ctx.id, slot) as any[];
       rows.forEach((r, i) => {
         const status = i > 0 ? 'replayed' : r.checked === 'ok' ? 'shown' : 'bad_commitment';
+        // Its text is ready only now, so it is new to the agent, whatever an earlier version gave it before (§16.11).
         // Only a shown message can mention the agent (§16.20.3): a replay or a failed commitment never does.
-        this.#db.prepare(`UPDATE messages SET status = ?, mentioned = CASE WHEN ? = 'shown' THEN mentioned ELSE 0 END WHERE agent = ? AND id = ?`).run(status, status, ctx.id, r.id);
+        this.#db.prepare(`UPDATE messages SET status = ?, mentioned = CASE WHEN ? = 'shown' THEN mentioned ELSE 0 END,
+          delivered = CASE WHEN status = 'decrypted' AND ? = 'shown' AND author != agent THEN 0 ELSE delivered END WHERE agent = ? AND id = ?`).run(status, status, status, ctx.id, r.id);
       });
     }
   }
@@ -2016,7 +2018,8 @@ export class Core {
     }
     if (opts.undelivered) sql += ' AND delivered = 0';
     // Messages MessageGuard kept aside reach the agent only when the person releases them, and those it is checking once it is done (§16.11).
-    if (opts.deliverable) sql += ' AND held = 0 AND NOT is_checking';
+    // One whose sync is not done ('decrypted') has no text yet: it comes when it has, not as a placeholder.
+    if (opts.deliverable) sql += " AND held = 0 AND NOT is_checking AND status != 'decrypted'";
     if (opts.visible || opts.deliverable) sql += ' AND NOT is_hidden';
     sql += ' ORDER BY ts, id';
     const views = (this.#db.prepare(sql).all(...args) as any[]).map((m) => {
@@ -2047,7 +2050,7 @@ export class Core {
   }
 
   markDelivered(agent: string, ids: string[]) {
-    const stmt = this.#db.prepare('UPDATE messages SET delivered = 1 WHERE agent = ? AND id = ?');
+    const stmt = this.#db.prepare("UPDATE messages SET delivered = 1 WHERE agent = ? AND id = ? AND status != 'decrypted'");
     tx(this.#db, () => ids.forEach((id) => stmt.run(agent, id)));
   }
 

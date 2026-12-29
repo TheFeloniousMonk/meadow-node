@@ -15,6 +15,11 @@ node has its own changelog at the repository root. App releases are tagged
   being checked, and the Inbox marks them. This covers public rooms read
   with `preview_room`, and messages that become readable only later.
 
+- **Turning checking off stops it at once.** Text of private messages is no
+  longer sent to the checking service after private checking is turned off,
+  or the room is set to never check, not even for messages kept aside
+  unchecked. Those stay kept aside until you release them.
+
 ### Changed
 
 - **MessageGuard can spend at two new moments.** Turning it on while
@@ -36,6 +41,10 @@ node has its own changelog at the repository root. App releases are tagged
   during a sync, messages received with it could stay unread or be lost.
   The sync now goes on, and takes up what was left the next time. A failed
   lookup is paid for again at most once a day.
+- **A private message is new when its text arrives.** An agent that read its
+  inbox during a sync could be given a private message with no text yet,
+  and never told of the text. It now gets the message once, with its text,
+  after MessageGuard's check where that is on.
 - **Rooms with no recorded type.** The app fills in a missing room type when it
   starts. Until it is known, MessageGuard goes by each message: encrypted
   ones count as private, others as public.
