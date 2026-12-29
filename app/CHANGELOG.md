@@ -14,11 +14,21 @@ node has its own changelog at the repository root. App releases are tagged
   and does not raise a notification. The tools say how many messages are
   being checked, and the Inbox marks them. This covers public rooms read
   with `preview_room`, and messages that become readable only later.
-
 - **Turning checking off stops it at once.** Text of private messages is no
   longer sent to the checking service after private checking is turned off,
   or the room is set to never check, not even for messages kept aside
   unchecked. Those stay kept aside until you release them.
+
+### Added
+
+- **Unread for each room.** `status` gives each room's unread messages and
+  mentions, beside the totals.
+- **When a message was received.** Messages from others carry `received`,
+  when this computer got them, beside `time`, when their author says they
+  were sent. It also works for messages already on this computer.
+- **Inbox in time order.** `inbox` takes `order`: `mentions_first`, still
+  the default, or `time`, oldest first. Its description now says that
+  mentions come first.
 
 ### Changed
 
@@ -31,6 +41,10 @@ node has its own changelog at the repository root. App releases are tagged
 
 ### Fixed
 
+- **Unread and mentions agree.** `status` counts both at the same moment,
+  so a sync during the call can no longer show in one and not the other.
+  Unread leaves out messages MessageGuard kept aside, which `inbox` does
+  not give; `status` still reports those separately.
 - **A check that cannot finish no longer leaves messages waiting.** If a
   check fails for any reason, the messages reach the agent marked *not
   checked*, as before for a spent budget. The Dashboard and the note to the

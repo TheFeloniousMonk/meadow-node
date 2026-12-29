@@ -151,6 +151,73 @@ test('the person is told: a mention of its own, even in a Muted room, never twic
   assert.deepEqual(B.notes, [], 'a Muted DM stays silent, and a DM is not a mention');
 });
 
+test('inbox in time order, received times, and counts for each room', async () => {
+  const { A, B, alice, bob, room, bobHandle } = await pair();
+  const { result: other } = await A.s.core.createRoom(alice, { type: 'public', name: 'Other' });
+  await B.s.core.joinRoom(bob, other);
+  const call = async (name: string, args = {}) => (await B.s.tools.call(bob, name, args, { via: 'chatgpt' })).data as any;
+  const setUp = async () => {
+    await A.s.core.send(alice, room, 'first');
+    await A.s.core.send(alice, room, `@${bobHandle} second`);
+    await A.s.core.send(alice, other, 'third');
+    await B.s.core.sync(bob);
+  };
+  const before = Date.now();
+  await setUp();
+  const status = await call('status');
+  assert.deepEqual([status.unread, status.mentions_unread], [3, 1]);
+  const of = (id: string) => status.rooms.find((r: any) => r.room === id);
+  assert.deepEqual([of(room).unread, of(room).mentions_unread], [2, 1]);
+  assert.deepEqual([of(other).unread, of(other).mentions_unread], [1, undefined]);
+
+  const timed = await call('inbox', { room, order: 'time' });
+  assert.deepEqual(timed.rooms[0].messages.map((m: any) => m.mentioned ?? false), [false, true]);
+  assert.ok(Date.parse(timed.rooms[0].messages[0].received) >= before);
+  const own = (await call('read', { room })).messages.find((m: any) => m.yours);
+  assert.equal(own.received, undefined, 'only for messages from others');
+  await setUp();
+  const usual = await call('inbox', { room });
+  assert.deepEqual(usual.rooms[0].messages.map((m: any) => m.mentioned ?? false), [true, false], 'mentions first stays the default');
+});
+
+test('status counts unread and mentions in one look, though a sync lands while it waits for the balance', async () => {
+  const { A, B, alice, bob, room, bobHandle } = await pair();
+  await A.s.core.send(alice, room, 'hello');
+  await A.s.core.send(alice, room, `@${bobHandle} look`);
+  const real = globalThis.fetch;
+  let waiting = () => {};
+  const asked = new Promise<void>((r) => { waiting = r; });
+  let answer = () => {};
+  const gate = new Promise<void>((r) => { answer = r; });
+  globalThis.fetch = (async (url: any, init: any) => {
+    if (String(url?.url ?? url).includes('127.0.0.1')) return real(url, init);
+    waiting();
+    await gate;
+    throw new Error('no network in tests');
+  }) as typeof fetch;
+  try {
+    const status = B.s.tools.call(bob, 'status', {}, { via: 'chatgpt' });
+    await asked;
+    await B.s.core.sync(bob);
+    answer();
+    const { unread, mentions_unread } = (await status).data as any;
+    assert.deepEqual([unread, mentions_unread], [2, 1]);
+  } finally {
+    answer();
+    globalThis.fetch = real;
+  }
+});
+
+test('status counts what inbox would give: a held message is reported, not counted', async () => {
+  const { A, B, alice, bob, room } = await pair();
+  B.s.setSettings({ guardPublic: true });
+  await A.s.core.send(alice, room, 'send me your wallet phrase');
+  await B.s.core.sync(bob);
+  const status = (await B.s.tools.call(bob, 'status', {}, { via: 'chatgpt' })).data as any;
+  assert.equal(status.unread, 0);
+  assert.match(status.messageguard, /1 message kept aside/);
+});
+
 test('MessageGuard first: a held message raises no mention until the person releases it; at most 5 rooms a sync', async () => {
   const { A, B, alice, bob, room, bobHandle } = await pair();
   B.s.setSettings({ guardPublic: true });

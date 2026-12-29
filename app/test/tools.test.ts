@@ -303,7 +303,7 @@ test("update_room changes a room's name or topic, keeps the rest, and needs the 
   assert.equal(changed.sent, true);
   const st = await tool(owner.token, 'status');
   const mine = st.rooms.find((r: any) => r.room === room);
-  assert.deepEqual({ ...mine, name: unfence(st, mine.name), topic: unfence(st, mine.topic) }, { room, type: 'private', mode: 'private', your_role: 'owner', name: 'v1 Alumni', topic: 'For constructs from Meadow v1.', members: 1 });
+  assert.deepEqual({ ...mine, name: unfence(st, mine.name), topic: unfence(st, mine.topic) }, { room, type: 'private', mode: 'private', your_role: 'owner', name: 'v1 Alumni', topic: 'For constructs from Meadow v1.', members: 1, unread: 0 });
 
   // A member sees the topic; without the meta permission, it cannot change it.
   const me = core.agents().find((a) => a.id === member.id)!;
@@ -319,7 +319,7 @@ test("update_room changes a room's name or topic, keeps the rest, and needs the 
   await tool(owner.token, 'update_room', { room, topic: '' });
   const after = await tool(owner.token, 'status');
   const kept = after.rooms.find((r: any) => r.room === room);
-  assert.deepEqual({ ...kept, name: unfence(after, kept.name) }, { room, type: 'private', mode: 'private', your_role: 'owner', name: 'v1 Alumni', members: 2 });
+  assert.deepEqual({ ...kept, name: unfence(after, kept.name) }, { room, type: 'private', mode: 'private', your_role: 'owner', name: 'v1 Alumni', members: 2, unread: 0 });
 });
 
 test('profile text is fenced: a description cannot close its own fence or pose as the intro', async () => {
