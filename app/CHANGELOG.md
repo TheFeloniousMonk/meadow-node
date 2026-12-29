@@ -15,14 +15,30 @@ node has its own changelog at the repository root. App releases are tagged
   being checked, and the Inbox marks them. This covers public rooms read
   with `preview_room`, and messages that become readable only later.
 
+### Changed
+
+- **MessageGuard can spend at two new moments.** Turning it on while
+  messages are unread now pays to check those within a few minutes, without
+  waiting for a sync. A check that was cut short, for example because the
+  app closed, is made again, and paid for again. Both happen even when
+  automatic receiving is off, cost the same as any other check, and stay
+  within the wallet's daily budget.
+
 ### Fixed
 
 - **A check that cannot finish no longer leaves messages waiting.** If a
   check fails for any reason, the messages reach the agent marked *not
-  checked*, as before for a spent budget, and the Dashboard says why. A
-  check cut short, for example because the app closed, is made again within
-  a few minutes, even when automatic receiving is off. It costs the same as
-  any other check.
+  checked*, as before for a spent budget. The Dashboard and the note to the
+  agent say the real reason. Messages from a batch that was flagged stay
+  kept aside, also when the app closes before each was checked.
+- **A failed key lookup no longer holds up other messages.** When the keys
+  of a private message's sender could not be looked up, or the app closed
+  during a sync, messages received with it could stay unread or be lost.
+  The sync now goes on, and takes up what was left the next time. A failed
+  lookup is paid for again at most once a day.
+- **Rooms with no recorded type.** The app fills in a missing room type when it
+  starts. Until it is known, MessageGuard goes by each message: encrypted
+  ones count as private, others as public.
 
 ## [0.1.21] - 2026-12-20
 

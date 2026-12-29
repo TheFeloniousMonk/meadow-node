@@ -100,6 +100,13 @@ CREATE TABLE IF NOT EXISTS events (
   withheld TEXT,
   PRIMARY KEY (agent, id)
 );
+-- Accepted events stored but not yet delivered (as state, keys, or a message): normally empty between
+-- syncs. What a crash or a failed key lookup left is taken up at the next sync. tries: how often it threw.
+CREATE TABLE IF NOT EXISTS undelivered (
+  agent TEXT NOT NULL, id TEXT NOT NULL, room TEXT NOT NULL,
+  repaired INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (agent, id)
+);
 CREATE INDEX IF NOT EXISTS events_room ON events (agent, room, seq);
 
 -- Messages (msg.post) with their status (§8.7): shown, missing_key, undecryptable,
@@ -315,6 +322,8 @@ const COLUMNS: [table: string, column: string, definition: string][] = [
   ['messages', 'guard', 'TEXT'],
   ['messages', 'guard_matches', 'TEXT'],
   ['messages', 'held', 'INTEGER NOT NULL DEFAULT 0'],
+  // Why a message is unchecked, in words; null for those from before it was kept.
+  ['messages', 'guard_why', 'TEXT'],
   // Backups (§16.12) and the backup nudge (§8.9).
   ['agents', 'last_backup_at', 'INTEGER'],
   ['group_in', 'received_at', 'INTEGER NOT NULL DEFAULT 0'],
@@ -346,6 +355,9 @@ export function openDb(path = ':memory:'): Db {
     const have = (db.prepare(`PRAGMA table_info(${table})`).all() as any[]).some((c) => c.name === column);
     if (!have) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
+  // A room followed after a preview that failed (app 0.1.21 and earlier) had no type: it is in the room's own create event.
+  db.exec(`UPDATE rooms SET type = (SELECT json_extract(e.event, '$.header.data.type') FROM events e WHERE e.agent = rooms.agent AND e.room = rooms.room
+    AND json_extract(e.event, '$.header.kind') = 'room.create' AND json_extract(e.outcome, '$.outcome') = 'accepted') WHERE type IS NULL`);
   return db;
 }
 
