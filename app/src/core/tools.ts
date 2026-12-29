@@ -1292,6 +1292,7 @@ export class ToolHost {
       if (!m) skipped.push({ message: id, why: 'This agent has no such message.' });
       else if (m.guard?.held) skipped.push({ message: id, why: HELD });
       else if (m.checking) skipped.push({ message: id, why: CHECKING });
+      else if (m.status === 'decrypted') skipped.push({ message: id, why: `This message is ${STATUS_WORDS.decrypted}.` });
       else ready.push(id);
     }
     this.core.markDelivered(agent, ready);

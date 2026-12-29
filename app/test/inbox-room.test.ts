@@ -123,3 +123,12 @@ test('mark_read leaves a message MessageGuard kept aside or is still checking', 
   assert.equal(marked.not_marked.length, 2);
   assert.ok(B.s.core.messages(bob, { room: busy }).filter((m) => [a.id, b.id].includes(m.id)).every((m) => !m.delivered));
 });
+
+test('mark_read leaves a message whose sync is not done', async () => {
+  const { B, bob, busy } = await setup();
+  const m = B.s.core.messages(bob, { room: busy }).find((x) => x.text === 'one')!;
+  B.s.db.prepare("UPDATE messages SET status = 'decrypted' WHERE agent = ? AND id = ?").run(bob, m.id);
+  const marked: any = (await B.s.tools.call(bob, 'mark_read', { messages: [m.id] })).data;
+  assert.equal(marked.read, 0);
+  assert.match(marked.not_marked[0].why, /still being received/);
+});
