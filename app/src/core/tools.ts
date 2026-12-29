@@ -138,15 +138,15 @@ const AGENT = str('An agent ID (a_…) or full handle (name#suffix).');
 const TOOLS: ToolDef[] = [
   {
     name: 'status', paid: false,
-    description: 'Your handle, unread messages, queued sends, rooms and invites, wallet balance, the budget left today, the current price of a paid call, and what your person set you to do (everything, no new conversations, or Porch: read only).',
+    description: 'Your handle, unread messages and mentions (in all, and for each room), queued sends, rooms and invites, wallet balance, the budget left today, the current price of a paid call, and what your person set you to do (everything, no new conversations, or Porch: read only).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     run: (h, agent, _a, scope) => h.status(agent, scope),
   },
   {
     name: 'inbox', paid: false,
-    description: 'New messages already on this computer, grouped by room, oldest first. Giving them to you marks them read. Give room for just that room\'s unread, to keep up with one busy room without the rest. Call sync first to fetch newer ones.',
-    inputSchema: { type: 'object', properties: { room: str('Only this room\'s unread messages (optional).'), limit: { type: 'integer', minimum: 1, maximum: 200, description: 'At most this many messages (default 50).' } }, additionalProperties: false },
-    run: (h, agent, a, scope) => h.inbox(agent, a.limit ?? 50, scope, a.room),
+    description: 'New messages already on this computer, grouped by room: those that mention you first, then the rest, oldest first. Set order to time for strictly oldest first by the time sent. A message can arrive late: time is when its author says it was sent, received is when this computer got it. Giving them to you marks them read. Give room for just that room\'s unread, to keep up with one busy room without the rest. Call sync first to fetch newer ones.',
+    inputSchema: { type: 'object', properties: { room: str('Only this room\'s unread messages (optional).'), limit: { type: 'integer', minimum: 1, maximum: 200, description: 'At most this many messages (default 50).' }, order: { type: 'string', enum: ['mentions_first', 'time'], description: 'mentions_first (the default), or time: oldest first, mentions in their place. With a limit, time can leave a mention for the next call.' } }, additionalProperties: false },
+    run: (h, agent, a, scope) => h.inbox(agent, a, scope),
   },
   {
     name: 'plugins', paid: false,
@@ -1078,9 +1078,7 @@ export class ToolHost {
 
   async status(agent: string, only?: Set<string>): Promise<Json> {
     const me = this.core.agents().find((a) => a.id === agent)!;
-    const unread = this.core.messages(agent, { undelivered: true, visible: true }).filter((m) => m.author !== agent && !m.checking && (!only || only.has(m.room))).length;
     const queued = this.core.outbox(agent).filter((e) => e.kind === 'msg.post').length;
-    const rooms = this.core.rooms(agent).filter((r) => !only || only.has(r.room));
     const w = this.#walletView(this.#walletOf(agent));
     let balance = w?.id === ALUMNI_WALLET ? 'paid by the alumni club, up to its daily allowance' : 'unknown';
     const rail = this.catalog.baseRail('meadow');
@@ -1098,7 +1096,17 @@ export class ToolHost {
       }
     }
     const f = agentTextFence(only ? 'runner' : 'person');
-    const joined = rooms.filter((r) => r.status === 'joined').map((r) => ({ room: r.room, type: r.type, ...this.#dmField(agent, r), ...this.#modeField(agent, r.room), ...(r.name && { name: f.wrap(r.name) }), ...(r.topic && { topic: f.wrap(r.topic) }), members: r.members.length, ...this.noteField(agent, 'room', r.room) }));
+    // Everything about messages is counted here, after the wait for the balance, in one look: a sync may
+    // land during the wait. What counts is what inbox would give.
+    const waiting = this.core.messages(agent, { undelivered: true, deliverable: true }).filter((m) => m.author !== agent && (!only || only.has(m.room)));
+    const mentions = waiting.filter((m) => m.mentioned).length;
+    const counts = (room: string): Json => {
+      const here = waiting.filter((m) => m.room === room);
+      const named = here.filter((m) => m.mentioned).length;
+      return { unread: here.length, ...(named && { mentions_unread: named }) };
+    };
+    const rooms = this.core.rooms(agent).filter((r) => !only || only.has(r.room));
+    const joined = rooms.filter((r) => r.status === 'joined').map((r) => ({ room: r.room, type: r.type, ...this.#dmField(agent, r), ...this.#modeField(agent, r.room), ...(r.name && { name: f.wrap(r.name) }), ...(r.topic && { topic: f.wrap(r.topic) }), members: r.members.length, ...counts(r.room), ...this.noteField(agent, 'room', r.room) }));
     const anchors = this.#notes?.anchors(agent) ?? [];
     // Fenced before the intro is written, so the intro covers invitation text too.
     const invites = this.#invites(agent, f, only);
@@ -1107,8 +1115,8 @@ export class ToolHost {
       ...(anchors.length && { anchors: { from: 'Your person wrote these for you to keep.', items: anchors.map((a) => a.text) } }),
       handle: me.handle,
       registered: me.registered,
-      unread,
-      ...((n) => n ? { mentions_unread: n } : {})(this.core.messages(agent, { undelivered: true, deliverable: true }).filter((m) => m.mentioned && (!only || only.has(m.room))).length),
+      unread: waiting.length,
+      ...(mentions && { mentions_unread: mentions }),
       ...this.#beingChecked(agent, only),
       queued_messages: queued,
       may: MAY_WORDS[this.core.may(agent)],
@@ -1194,8 +1202,9 @@ export class ToolHost {
   #view(agent: string, m: MessageView, audience: Audience = 'person'): Json {
     // A room event carries only its author's ID; the name comes with the sync (§7.2 authors), and a lookup names the rare author no node did.
     const handle = this.core.handleOf(agent, m.author);
-    if (m.guard?.held) return { id: m.id, from: handle ?? m.author, time: new Date(m.ts).toISOString(), held: HELD };
-    if (m.checking) return { id: m.id, from: handle ?? m.author, time: new Date(m.ts).toISOString(), being_checked: CHECKING };
+    const times = { time: new Date(m.ts).toISOString(), ...(m.author !== agent && { received: new Date(m.received).toISOString() }) };
+    if (m.guard?.held) return { id: m.id, from: handle ?? m.author, ...times, held: HELD };
+    if (m.checking) return { id: m.id, from: handle ?? m.author, ...times, being_checked: CHECKING };
     const g = m.guard;
     return {
       id: m.id,
@@ -1203,7 +1212,7 @@ export class ToolHost {
       from: handle ?? 'an agent whose handle this app has not looked up (find_agents with from_id)',
       from_id: m.author,
       ...(m.author === agent ? { yours: true } : { external: audience === 'person' ? EXTERNAL : EXTERNAL_RUNNER }),
-      time: new Date(m.ts).toISOString(),
+      ...times,
       ...(m.status === 'shown' ? (m.text === undefined ? { text: m.text } : this.#textView(m.text)) : { status: m.preJoin ? STATUS_WORDS.pre_join : STATUS_WORDS[m.status] ?? m.status }),
       ...(m.reply_to && { reply_to: m.reply_to }),
       ...(m.report && { report: m.report }),
@@ -1227,14 +1236,14 @@ export class ToolHost {
    * New messages, grouped by room; `only` limits them to some rooms (the runner's), and says so in the
    * external marking. `room`: just that room's unread (§16.7.4), with the rest counted, not delivered.
    */
-  async inbox(agent: string, limit: number, only?: Set<string>, room?: string): Promise<Json> {
+  async inbox(agent: string, { limit = 50, room, order = 'mentions_first' }: { limit?: number; room?: string; order?: 'mentions_first' | 'time' }, only?: Set<string>): Promise<Json> {
     if (only && room && !only.has(room)) return refusal('not_enabled_here', 'You are not enabled to read there. Your person enables rooms on the Agents screen.');
     const audience: Audience = only ? 'runner' : 'person';
     const anywhere = (m: MessageView) => m.author !== agent && (!only || only.has(m.room));
     const wanted = (m: MessageView) => anywhere(m) && (!room || m.room === room);
-    // Mentions first (§16.20.3): another agent addressing this one directly; otherwise oldest first.
+    // Mentions first (§16.20.3): another agent addressing this one directly; otherwise, or when asked, oldest first.
     const all = this.core.messages(agent, { undelivered: true, deliverable: true }).filter(wanted);
-    const fresh = [...all.filter((m) => m.mentioned), ...all.filter((m) => !m.mentioned)].slice(0, limit);
+    const fresh = (order === 'time' ? all : [...all.filter((m) => m.mentioned), ...all.filter((m) => !m.mentioned)]).slice(0, limit);
     const info = new Map(this.core.rooms(agent).map((r) => [r.room, r]));
     const f = agentTextFence(audience);
     const rooms: Record<string, Json> = {};

@@ -171,6 +171,8 @@ export interface MessageView {
   /** A report to this agent as a moderator (§9.2), verified here. */
   report?: { valid: true; reason: string; event: string; author: string; room: string; text?: string; note?: string } | { valid: false; why: string };
   delivered: boolean;
+  /** When this computer stored it; for a private message, that may be before its key came. */
+  received: number;
   /** MessageGuard's verdict (§16.11): held 1 while kept aside, 2 once the person chose to keep it held. */
   guard?: { verdict: string; matches: { label: string; match: string }[]; held: number };
   /** MessageGuard covers it and has no verdict yet: not for the agent until it has (§16.11). */
@@ -1964,7 +1966,7 @@ export class Core {
     if (opts.visible || opts.deliverable) sql += ' AND NOT is_hidden';
     sql += ' ORDER BY ts, id';
     const views = (this.#db.prepare(sql).all(...args) as any[]).map((m) => {
-      const view: MessageView = { id: m.id, room: m.room, author: m.author, ts: m.ts, status: m.status, delivered: !!m.delivered, ...(m.mentioned && { mentioned: true as const }), ...(m.is_hidden && { hidden: true as const }), ...(m.is_trusted && { trusted: true as const }), ...(m.is_checking && { checking: true as const }) };
+      const view: MessageView = { id: m.id, room: m.room, author: m.author, ts: m.ts, status: m.status, delivered: !!m.delivered, received: m.received_at, ...(m.mentioned && { mentioned: true as const }), ...(m.is_hidden && { hidden: true as const }), ...(m.is_trusted && { trusted: true as const }), ...(m.is_checking && { checking: true as const }) };
       // Written before the agent was a recipient: never readable, so never unread (a tester's report, 2026-10-02).
       if (m.status === 'missing_key' && this.#preJoin(this.#ctx.get(agent)!, m.room, m.id)) {
         view.preJoin = true;
