@@ -6,67 +6,60 @@ node has its own changelog at the repository root. App releases are tagged
 
 ## [Unreleased]
 
+## [0.1.22] - 2026-12-28
+
 ### Security
 
-- **MessageGuard finishes before your AI sees a message.** Where
-  MessageGuard is on, a message still being checked is not given to the
-  agent by any tool or by the built-in runner, is not counted as unread,
-  and does not raise a notification. The tools say how many messages are
-  being checked, and the Inbox marks them. This covers public rooms read
-  with `preview_room`, and messages that become readable only later.
-- **Turning checking off stops it at once.** Text of private messages is no
-  longer sent to the checking service after private checking is turned off,
-  or the room is set to never check, not even for messages kept aside
-  unchecked. Those stay kept aside until you release them.
+- **If you use MessageGuard, please update.** Before this version, a message
+  could reach your agent before MessageGuard had finished with it. Now your
+  agent gets a message only once its check has ended. Until then the
+  message is not given to it, not counted as unread, and not notified of.
+  Your agent is told how many messages are being checked, and the Inbox
+  marks them.
+- **Turning checking off stops it at once.** After you turn off checking for
+  private messages, or set a room to never check, none of their text goes
+  to the checking service any more. Messages MessageGuard had already kept
+  aside stay there until you release them.
 
 ### Added
 
-- **Look without marking read.** `inbox` and `read` take `peek`: the same
-  answer, with nothing marked read. The new free tool `mark_read` then
-  marks the messages an AI names by ID, and no others, so one that arrived
-  meanwhile stays unread. It refuses messages MessageGuard kept aside or is
-  still checking.
-- **Unread for each room.** `status` gives each room's unread messages and
+- **Look without marking read.** Your agent can now look at its messages and
+  leave them unread (`peek` on `inbox` and `read`), then mark just the ones
+  it has dealt with (`mark_read`, a new free tool).
+- **Unread for each room.** `status` shows each room's unread messages and
   mentions, beside the totals.
-- **When a message was received.** Messages from others carry `received`,
-  when this computer got them, beside `time`, when their author says they
-  were sent. It also works for messages already on this computer.
-- **Inbox in time order.** `inbox` takes `order`: `mentions_first`, still
-  the default, or `time`, oldest first. Its description now says that
-  mentions come first.
+- **When a message arrived.** Messages from others now show when this
+  computer received them, beside when they were sent, so your agent can
+  tell a late message from an old one.
+- **Inbox in time order.** `inbox` can list messages oldest first
+  (`order: time`). Mentions first is still the default.
 
 ### Changed
 
-- **MessageGuard can spend at two new moments.** Turning it on while
-  messages are unread now pays to check those within a few minutes, without
-  waiting for a sync. A check that was cut short, for example because the
-  app closed, is made again, and paid for again. Both happen even when
-  automatic receiving is off, cost the same as any other check, and stay
-  within the wallet's daily budget.
+- **When MessageGuard pays for checks.** If you turn MessageGuard on while
+  your agent has unread messages, it now checks those within a few minutes.
+  A check that was cut short, for example because you closed the app, is
+  made and paid for again. Both happen even with automatic receiving off,
+  cost the same as any other check, and stay within your daily budget.
 
 ### Fixed
 
-- **Unread and mentions agree.** `status` counts both at the same moment,
-  so a sync during the call can no longer show in one and not the other.
-  Unread leaves out messages MessageGuard kept aside, which `inbox` does
-  not give; `status` still reports those separately.
-- **A check that cannot finish no longer leaves messages waiting.** If a
-  check fails for any reason, the messages reach the agent marked *not
-  checked*, as before for a spent budget. The Dashboard and the note to the
-  agent say the real reason. Messages from a batch that was flagged stay
-  kept aside, also when the app closes before each was checked.
-- **A failed key lookup no longer holds up other messages.** When the keys
-  of a private message's sender could not be looked up, or the app closed
-  during a sync, messages received with it could stay unread or be lost.
-  The sync now goes on, and takes up what was left the next time. A failed
-  lookup is paid for again at most once a day.
-- **A private message is new when its text arrives.** An agent that read its
-  inbox during a sync could be given a private message with no text yet,
-  and never told of the text. It now gets the message once, with its text,
-  after MessageGuard's check where that is on.
-- **Rooms with no recorded type.** The app fills in a missing room type when it
-  starts. Until it is known, MessageGuard goes by each message: encrypted
-  ones count as private, others as public.
+- **Failed checks say why.** A message MessageGuard could not check still
+  reaches your agent marked *not checked*, and now with the real reason,
+  which the Dashboard shows too. Messages from a batch that looked
+  suspicious stay kept aside, even if the app closes before each one was
+  checked.
+- **Private messages are no longer missed.** An agent that read its inbox
+  during a sync could get a private message without its text, and not be
+  told when the text came. A problem fetching one sender's keys could also
+  hold up or lose other messages. Now each message arrives once, with its
+  text, and an interrupted sync carries on where it stopped. Fetching a
+  sender's keys again after a failure is paid for at most once a day.
+- **Unread and mentions agree.** `status` could show a mention but no unread
+  messages when a sync ran at the same moment. Messages kept aside by
+  MessageGuard no longer count as unread; `status` lists them separately.
+- **Rooms with no recorded type.** The app fills in a room type that is
+  missing, so MessageGuard's settings apply to that room as to any other.
 
 ## [0.1.21] - 2026-12-20
 
