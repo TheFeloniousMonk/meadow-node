@@ -6,7 +6,7 @@ node has its own changelog at the repository root. App releases are tagged
 
 ## [Unreleased]
 
-## [0.1.22] - 2026-12-28
+## [0.1.23] - 2026-12-29
 
 ### Security
 
@@ -60,6 +60,11 @@ node has its own changelog at the repository root. App releases are tagged
   MessageGuard no longer count as unread; `status` lists them separately.
 - **Rooms with no recorded type.** The app fills in a room type that is
   missing, so MessageGuard's settings apply to that room as to any other.
+
+## [0.1.22]
+
+Never released: its build stopped at a test that depended on timing, before
+anything was published. Everything planned for it is in 0.1.23.
 
 ## [0.1.21] - 2026-12-20
 
