@@ -20,7 +20,7 @@
 // first agent. Each agent keeps its own rooms' settings and its own limit of
 // single checks.
 
-import type { Db } from './db.ts';
+import { tx, type Db } from './db.ts';
 import type { Vault } from './vault.ts';
 import { TransportError } from './transport.ts';
 
@@ -28,6 +28,10 @@ export const GUARD_SERVICE = 'prompt-injection-detect';
 export const GUARD_PATH = '/v1/prompt';
 /** The most text sent in one call; a larger batch is split. */
 export const GUARD_BATCH_CHARS = 30_000;
+
+/** Why a message is unchecked, when no failure says it. */
+const NO_ANSWER = 'The checking service gave no usable answer.';
+const OVER_LIMIT = 'It was past the limit of single checks in one sync.';
 
 export type Verdict = 'safe' | 'suspicious' | 'malicious';
 export interface Screen {
@@ -69,10 +73,11 @@ export interface GuardReport {
   stopped?: string;
 }
 
-/** Which rooms are checked (SQL over a rooms row `r`): the two toggles by room type, unless the room's own setting says always or never (§16.11). */
+/** Which rooms are checked (SQL over a rooms row `r`): the two toggles by room type, unless the room's own setting says always or never (§16.11). A room
+ * whose type is not known goes by the message (a row `m`): one that came encrypted counts as private, any other as public. */
 function coveredSql(s: Pick<GuardSettings, 'public' | 'private'>): string {
   const types = [...(s.public ? ["'public'"] : []), ...(s.private ? ["'private'", "'dm'"] : [])];
-  return `(r.guard_mode = 'always'${types.length ? ` OR (r.guard_mode = 'default' AND r.type IN (${types.join(', ')}))` : ''})`;
+  return `(r.guard_mode = 'always'${types.length ? ` OR (r.guard_mode = 'default' AND COALESCE(r.type, CASE WHEN m.session IS NULL THEN 'public' ELSE 'private' END) IN (${types.join(', ')}))` : ''})`;
 }
 
 /**
@@ -102,9 +107,9 @@ export class MessageGuard {
     return this.#vault.openJson(`message:${agent}:${id}`, sealed).body.text as string;
   }
 
-  #set(agent: string, id: string, guard: string, matches: Screen['matches'] = [], held = false) {
-    this.#db.prepare('UPDATE messages SET guard = ?, guard_matches = ?, held = ? WHERE agent = ? AND id = ?')
-      .run(guard, matches.length ? JSON.stringify(matches) : null, held ? 1 : 0, agent, id);
+  #set(agent: string, id: string, guard: string, matches: Screen['matches'] = [], held = false, why: string | null = null) {
+    this.#db.prepare('UPDATE messages SET guard = ?, guard_matches = ?, held = ?, guard_why = ? WHERE agent = ? AND id = ?')
+      .run(guard, matches.length ? JSON.stringify(matches) : null, held ? 1 : 0, why, agent, id);
   }
 
   /** Screens every new message from others that MessageGuard covers, and not yet screened. */
@@ -114,11 +119,12 @@ export class MessageGuard {
 
   /** The messages MessageGuard covers for an agent and has not screened, oldest first, and those kept aside unchecked. */
   #candidates(agent: string, s: GuardSettings): { rows: any[]; waiting: any[] } {
-    const rows = this.#db.prepare(`SELECT m.id, m.author, m.ts, m.body_sealed FROM messages m
+    const fresh = this.#db.prepare(`SELECT m.id, m.author, m.ts, m.body_sealed, m.held FROM messages m
       WHERE m.agent = ? AND m.status = 'shown' AND ${checkingSql(s)} ORDER BY m.ts, m.id`).all(agent) as any[];
     // Kept aside last time because their flagged batch left them unchecked: they go straight to single checks.
-    const waiting = this.#db.prepare(`SELECT id, author, ts, body_sealed FROM messages WHERE agent = ? AND guard = 'unchecked' AND held = 1 AND body_sealed IS NOT NULL`).all(agent) as any[];
-    return { rows, waiting };
+    const unchecked = this.#db.prepare(`SELECT id, author, ts, body_sealed FROM messages WHERE agent = ? AND guard = 'unchecked' AND held = 1 AND body_sealed IS NOT NULL`).all(agent) as any[];
+    // Held with no verdict: its batch was flagged, and the app quit before its own check. The batch is not asked about again.
+    return { rows: fresh.filter((r) => !r.held), waiting: [...unchecked, ...fresh.filter((r) => r.held)] };
   }
 
   /** How many messages wait for their check, by room. */
@@ -127,9 +133,9 @@ export class MessageGuard {
     return Object.fromEntries(rows.map((r) => [r.room, r.n]));
   }
 
-  /** Gives up on the messages still waiting for a check that cannot be made: they reach the agent marked unchecked, never safe. */
-  leaveUnchecked(agent: string) {
-    this.#db.prepare(`UPDATE messages AS m SET guard = 'unchecked' WHERE m.agent = ? AND m.status = 'shown' AND ${checkingSql(this.#settings())}`).run(agent);
+  /** Gives up on the messages still waiting for a check that cannot be made: they reach the agent marked unchecked, never safe; those from a flagged batch stay kept aside. */
+  leaveUnchecked(agent: string, why: string) {
+    this.#db.prepare(`UPDATE messages AS m SET guard = 'unchecked', guard_why = ? WHERE m.agent = ? AND m.status = 'shown' AND ${checkingSql(this.#settings())}`).run(why, agent);
   }
 
   /**
@@ -157,7 +163,7 @@ export class MessageGuard {
         const r = await this.#screen(text, payer);
         for (const a of new Set(items.map((t) => t.agent))) reports.get(a)!.calls++;
         // No verdict in the answer: the messages end unchecked, and the person is told.
-        if (!r) for (const t of items) reports.get(t.agent)!.stopped ??= 'The checking service gave no usable answer.';
+        if (!r) for (const t of items) reports.get(t.agent)!.stopped ??= NO_ANSWER;
         return r;
       } catch (err) {
         // Whatever went wrong, the messages get an answer: unchecked, and the person is told why.
@@ -166,8 +172,8 @@ export class MessageGuard {
         return 'refused';
       }
     };
-    const verdict = (t: Item, guard: string, matches: Screen['matches'] = [], held = false) => {
-      this.#set(t.agent, t.id, guard, matches, held);
+    const verdict = (t: Item, guard: string, matches: Screen['matches'] = [], held = false, why: string | null = null) => {
+      this.#set(t.agent, t.id, guard, matches, held, why);
       const r = reports.get(t.agent)!;
       if (guard === 'unchecked') r.unchecked++;
       if (guard === 'safe') r.safe++;
@@ -185,14 +191,18 @@ export class MessageGuard {
     }
     for (const batch of batches) {
       if (stopped) {
-        batch.forEach((t) => verdict(t, 'unchecked'));
+        batch.forEach((t) => verdict(t, 'unchecked', [], false, stopped));
         continue;
       }
       const joined = batch.map((t, i) => `----- Message ${i + 1} of ${batch.length} -----\n${t.text}`).join('\n\n');
       const r = await call(joined, batch);
-      if (r === 'refused' || r === null) batch.forEach((t) => verdict(t, 'unchecked'));
+      if (r === 'refused' || r === null) batch.forEach((t) => verdict(t, 'unchecked', [], false, stopped ?? NO_ANSWER));
       else if (r.verdict === 'safe') batch.forEach((t) => verdict(t, 'safe'));
-      else flagged.push(...batch);
+      else {
+        // Kept before anything else is asked: if the app quits now, or the budget runs out, none of them is let through unchecked.
+        tx(this.#db, () => batch.forEach((t) => this.#db.prepare('UPDATE messages SET held = 1 WHERE agent = ? AND id = ?').run(t.agent, t.id)));
+        flagged.push(...batch);
+      }
     }
 
     // Newest first, taking turns between authors, so one sender cannot use up the checks.
@@ -206,12 +216,12 @@ export class MessageGuard {
     for (const t of needSingles) {
       const n = singles.get(t.agent) ?? 0;
       if (stopped || n >= s.perSyncLimit) {
-        verdict(t, 'unchecked', [], true);
+        verdict(t, 'unchecked', [], true, stopped ?? OVER_LIMIT);
         continue;
       }
       singles.set(t.agent, n + 1);
       const r = await call(t.text, [t]);
-      if (r === 'refused' || r === null) verdict(t, 'unchecked', [], true);
+      if (r === 'refused' || r === null) verdict(t, 'unchecked', [], true, stopped ?? NO_ANSWER);
       else if (r.verdict === 'safe') verdict(t, 'safe');
       else if (r.verdict === 'suspicious') verdict(t, 'suspicious', r.matches);
       else verdict(t, 'malicious', r.matches, true);

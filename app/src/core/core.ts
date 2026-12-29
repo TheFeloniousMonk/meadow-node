@@ -32,6 +32,9 @@ export const SYNC = {
   batchOffMs: 3600 * 1000, // single syncs only, after a node or the portal does not know the route
 };
 
+/** How often an event whose delivery throws is tried before it is left alone. */
+const DELIVER_TRIES = 3;
+
 export interface CoreOptions {
   db: Db;
   vault: Vault;
@@ -174,7 +177,7 @@ export interface MessageView {
   /** When this computer stored it; for a private message, that may be before its key came. */
   received: number;
   /** MessageGuard's verdict (§16.11): held 1 while kept aside, 2 once the person chose to keep it held. */
-  guard?: { verdict: string; matches: { label: string; match: string }[]; held: number };
+  guard?: { verdict: string; matches: { label: string; match: string }[]; held: number; why?: string };
   /** MessageGuard covers it and has no verdict yet: not for the agent until it has (§16.11). */
   checking?: true;
   /** It mentions this agent (§16.20.3). */
@@ -334,6 +337,9 @@ export class Core {
       }
       if (slots.size) tx(this.#db, () => this.#settleSlots(ctx!, slots));
     }
+    // Decrypted, but the app quit before their slots settled (§8.7).
+    const open = this.#db.prepare("SELECT DISTINCT slot FROM messages WHERE agent = ? AND status = 'decrypted' AND slot IS NOT NULL").all(agent) as any[];
+    if (open.length) tx(this.#db, () => this.#settleSlots(ctx!, new Set(open.map((r) => r.slot))));
     return ctx;
   }
 
@@ -1440,6 +1446,7 @@ export class Core {
         if (row?.status !== 'invited') received.push({ type: 'invite', room: inv.room });
       }
     });
+    await this.#deliverWaiting(ctx, (roomId, n) => countNew(report, roomId, n));
     for (const [roomId, entry] of Object.entries<any>(data.rooms ?? {})) {
       if (entry.expired) {
         if (this.#roomRow(ctx.id, roomId)?.status !== 'expired') received.push({ type: 'expired', room: roomId });
@@ -1498,7 +1505,10 @@ export class Core {
           const stored: any = this.#db.prepare('SELECT content, withheld FROM events WHERE agent = ? AND id = ?').get(ctx.id, ev.id);
           if (ev.content !== undefined && stored && stored.content === null && ev.header.content_hash) {
             const r = room.outcome(ev.id);
-            this.#db.prepare('UPDATE events SET content = ?, withheld = NULL WHERE agent = ? AND id = ?').run(ev.content, ctx.id, ev.id);
+            tx(this.#db, () => {
+              this.#db.prepare('UPDATE events SET content = ?, withheld = NULL WHERE agent = ? AND id = ?').run(ev.content!, ctx.id, ev.id);
+              this.#toDeliver(ctx, roomId, ev.id, r, true);
+            });
             fresh.push({ ev, outcome: r, repaired: true });
           }
           continue;
@@ -1512,24 +1522,61 @@ export class Core {
           this.#problem(ctx.id, 'discarded', `A node served an invalid event in ${roomId} (${r.reason}); it was ignored.`);
           continue;
         }
-        this.#storeEvent(ctx, roomId, ev, r, ev.content === undefined ? raw.withheld : undefined);
+        // Its delivery is still to do until it is done: an app that quits in between takes it up again.
+        tx(this.#db, () => {
+          this.#storeEvent(ctx, roomId, ev, r, ev.content === undefined ? raw.withheld : undefined);
+          this.#toDeliver(ctx, roomId, ev.id, r, false);
+        });
         fresh.push({ ev, outcome: r, repaired: false });
       }
       queue = next;
     }
     if (queue.length) this.#problem(ctx.id, 'pending', `${queue.length} event(s) in ${roomId} are waiting for events the node did not send.`);
 
+    return this.#deliverAll(ctx, room, fresh.filter((f) => f.outcome.outcome === 'accepted'));
+  }
+
+  #toDeliver(ctx: Ctx, roomId: string, id: string, outcome: any, repaired: boolean) {
+    if (outcome.outcome === 'accepted') this.#db.prepare('INSERT OR REPLACE INTO undelivered (agent, id, room, repaired) VALUES (?, ?, ?, ?)').run(ctx.id, id, roomId, repaired ? 1 : 0);
+  }
+
+  /** Delivers events in order. One that fails is kept for a later sync, and does not stop the others. */
+  async #deliverAll(ctx: Ctx, room: Room, events: { ev: MeadowEvent; outcome: any; repaired: boolean }[]): Promise<number> {
     let messages = 0;
     const slots = new Set<string>();
-    for (const { ev, outcome, repaired } of fresh) {
-      if (outcome.outcome !== 'accepted') continue;
-      messages += await this.#deliver(ctx, room, ev, outcome, repaired, slots);
+    try {
+      for (const { ev, outcome, repaired } of events) {
+        try {
+          const n = await this.#deliver(ctx, room, ev, outcome, repaired, slots);
+          if (n === 'later') continue;
+          messages += n;
+          this.#db.prepare('DELETE FROM undelivered WHERE agent = ? AND id = ?').run(ctx.id, ev.id);
+        } catch (err) {
+          this.#problem(ctx.id, 'sync', `An event in ${room.id} could not be taken in (${err instanceof Error ? err.message : String(err)}).`);
+          this.#db.prepare('UPDATE undelivered SET tries = tries + 1 WHERE agent = ? AND id = ?').run(ctx.id, ev.id);
+        }
+      }
+    } finally {
+      if (slots.size) tx(this.#db, () => this.#settleSlots(ctx, slots));
     }
-    if (slots.size) tx(this.#db, () => this.#settleSlots(ctx, slots));
     return messages;
   }
 
-  async #deliver(ctx: Ctx, room: Room, ev: MeadowEvent, outcome: any, repaired: boolean, slots: Set<string>): Promise<number> {
+  /** What an earlier sync stored and did not deliver: the app quit, or a key lookup failed. */
+  async #deliverWaiting(ctx: Ctx, count: (roomId: string, n: number) => void) {
+    const rows = this.#db.prepare(`SELECT u.room, u.repaired, e.event, e.content, e.outcome FROM undelivered u JOIN events e ON e.agent = u.agent AND e.id = u.id
+      WHERE u.agent = ? AND u.tries < ? ORDER BY e.seq`).all(ctx.id, DELIVER_TRIES) as any[];
+    const byRoom = new Map<string, any[]>();
+    for (const r of rows) byRoom.set(r.room, [...(byRoom.get(r.room) ?? []), r]);
+    for (const [roomId, list] of byRoom) {
+      count(roomId, await this.#deliverAll(ctx, this.#room(ctx, roomId), list.map((r) => ({
+        ev: { ...JSON.parse(r.event), ...(r.content !== null && { content: r.content }) }, outcome: JSON.parse(r.outcome), repaired: !!r.repaired,
+      }))));
+    }
+  }
+
+  /** Returns how many new messages it made, or 'later' when it has to wait for a key lookup. */
+  async #deliver(ctx: Ctx, room: Room, ev: MeadowEvent, outcome: any, repaired: boolean, slots: Set<string>): Promise<number | 'later'> {
     const h = ev.header;
     const type = room.create?.header.data.type;
     // A room read without joining (preview_room) has no membership change to record its type: MessageGuard goes by it.
@@ -1551,8 +1598,7 @@ export class Core {
     // Keys go to §8's own checks even when soft-failed: a conforming node serves those without
     // content, but if one arrives with it, entitlement (§8.6) is what refuses it, not arrival order.
     if (h.kind === 'room.keys' && type !== 'public') {
-      await this.#receiveKeys(ctx, room, ev, slots);
-      return 0;
+      return (await this.#receiveKeys(ctx, room, ev, slots)) ? 0 : 'later';
     }
     // Soft-failed events are valid but never delivered (§6.6).
     if (outcome.soft_failed) return 0;
@@ -1625,18 +1671,27 @@ export class Core {
     });
   }
 
-  async #receiveKeys(ctx: Ctx, room: Room, ev: MeadowEvent, slots: Set<string>) {
+  /** False when the sender's own key is not known yet: the event is tried again at a later sync. */
+  async #receiveKeys(ctx: Ctx, room: Room, ev: MeadowEvent, slots: Set<string>): Promise<boolean> {
     // Each room.keys event is applied once; one served without content is tried again when its content arrives.
     const done: any = this.#db.prepare('SELECT outcome FROM keys_log WHERE agent = ? AND id = ?').get(ctx.id, ev.id);
-    if (done && (done.outcome !== 'ignored:no_content' || ev.content === undefined)) return;
+    if (done && (done.outcome !== 'ignored:no_content' || ev.content === undefined)) return true;
     const author = ev.header.author;
     // A pre-key message from an agent never met needs its verified Curve25519 key (§8.3).
     if (addressedTo(ev, ctx.id) && !ctx.crypto.hasOlmSession(author) && !this.#bundle(ctx, author)) {
+      // A lookup that failed is paid for again at most once a day; the key may also come with a sync, at no cost (§16.8).
+      const last: any = this.#db.prepare("SELECT at FROM key_pace WHERE agent = ? AND kind = 'lookup' AND room = '' AND session_id = '' AND peer = ?").get(ctx.id, author);
+      if (last && this.#now() - last.at < E2E_LIMITS.paceMs) return false;
       try {
         await this.#ensureBundles(ctx, [author]);
       } catch (err) {
-        if (err instanceof TransportError) return; // tried again on a later sync
-        throw err;
+        if (!(err instanceof TransportError || err instanceof ActionError)) throw err;
+        // Refused by the spend guard: nothing was paid, so the next sync may ask.
+        if (!(err instanceof TransportError && err.kind === 'refused')) {
+          this.#db.prepare("INSERT OR REPLACE INTO key_pace (agent, kind, room, session_id, peer, at) VALUES (?, 'lookup', '', '', ?, ?)").run(ctx.id, author, this.#now());
+        }
+        this.#problem(ctx.id, 'keys', `The keys of ${author} could not be looked up, so its private messages may stay unreadable for now: ${err.message}`);
+        return false;
       }
     }
     tx(this.#db, () => {
@@ -1658,6 +1713,7 @@ export class Core {
         }
       }
     });
+    return true;
   }
 
   #decryptInto(ctx: Ctx, ev: MeadowEvent, slots: Set<string>) {
@@ -1972,7 +2028,8 @@ export class Core {
         view.preJoin = true;
         view.delivered = true;
       }
-      if (m.guard) view.guard = { verdict: m.guard, matches: m.guard_matches ? JSON.parse(m.guard_matches) : [], held: m.held };
+      // Held with no verdict and no check to come (MessageGuard is off now): unchecked, for the person to decide.
+      if (m.guard || (m.held && !m.is_checking)) view.guard = { verdict: m.guard ?? 'unchecked', matches: m.guard_matches ? JSON.parse(m.guard_matches) : [], held: m.held, ...(m.guard_why && { why: m.guard_why }) };
       if (m.status === 'shown' && m.body_sealed) {
         const { body } = this.#vault.openJson(`message:${agent}:${m.id}`, m.body_sealed);
         view.text = body.text;
