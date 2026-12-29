@@ -258,6 +258,30 @@ test('a failed key lookup neither strands nor loses other messages, and is tried
   assert.deepEqual(shown(bob.core, bob.id, room), ['from alice', 'from ann']);
 });
 
+test('a private message read while its sync still waits is no placeholder, and is new once its text is ready', async () => {
+  let asked = () => {};
+  const asking = new Promise<void>((r) => { asked = r; });
+  let answer = () => {};
+  const gate = new Promise<void>((r) => { answer = r; });
+  const { bob, room } = await roomWithStranger(async (real) => { asked(); await gate; return real(); });
+  const syncing = bob.core.sync(bob.id);
+  await asking;
+  assert.deepEqual(shown(bob.core, bob.id, room), ['decrypted']);
+  assert.deepEqual(bob.core.messages(bob.id, { room, undelivered: true, deliverable: true }), [], 'inbox leaves it for later');
+  bob.core.markDelivered(bob.id, bob.core.messages(bob.id, { room }).map((m) => m.id));
+  assert.ok(bob.core.messages(bob.id, { room }).every((m) => !m.delivered), 'read does not mark it');
+  // As app 0.1.21 did: the placeholder given, and marked read.
+  bob.db.prepare('UPDATE messages SET delivered = 1 WHERE agent = ? AND room = ?').run(bob.id, room);
+  answer();
+  await syncing;
+  const fresh = () => bob.core.messages(bob.id, { room, undelivered: true, deliverable: true }).map((m) => m.text);
+  assert.deepEqual(fresh(), ['from alice', 'from ann']);
+  // Once given as text, it stays read.
+  bob.core.markDelivered(bob.id, bob.core.messages(bob.id, { room }).map((m) => m.id));
+  await bob.core.sync(bob.id);
+  assert.deepEqual(fresh(), []);
+});
+
 test('an app that quits in the middle of a sync takes it up where it was', async () => {
   let quit = () => {};
   const quitting = new Promise<void>((r) => { quit = r; });
