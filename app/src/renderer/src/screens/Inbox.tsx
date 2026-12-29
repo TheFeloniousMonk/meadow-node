@@ -155,7 +155,7 @@ export function Inbox({ state, refresh }: ScreenProps) {
                 {!m.mine && !m.authorHandle && <span className="mono small">{m.author.slice(0, 14)}…</span>}
                 <span>{when(m.ts)}</span>
                 {m.mine && (m.queued ? <span className="pill todo" title={m.queuedWhy}>Waiting to send</span> : <span className="pill ok">Sent</span>)}
-                {m.unreadByAgent && <span className="pill todo">Unread by agent</span>}
+                {m.checking ? <span className="pill todo">Being checked by MessageGuard</span> : m.unreadByAgent && <span className="pill todo">Unread by agent</span>}
                 {m.mentioned && <span className="pill mention">Mentions your agent</span>}
               </div>
               {m.replyTo && <ReplyInset target={byId.get(m.replyTo)} me={me?.displayName} onJump={jumpTo} />}
@@ -256,7 +256,7 @@ function MessageTools({ m, card, me, onCheck, onDecide, onNote, onHide, onTrust 
       {g?.held === 1 && (
         <div className="notice warn" style={{ width: '100%' }}>
           <strong>Kept aside.</strong> Your agent has not seen this message.{' '}
-          {g.verdict === 'unchecked' ? 'It came with messages MessageGuard flagged, and could not be checked on its own yet; the next sync tries again. ' : ''}
+          {g.verdict === 'unchecked' ? 'It came with messages MessageGuard flagged, and could not be checked on its own yet. While MessageGuard checks this room, the next sync tries again. ' : ''}
           Release it only if you are sure it is harmless.
           <div className="row" style={{ marginTop: '.5rem' }}>
             <button className="secondary" onClick={() => onDecide(false)}>Keep held</button>

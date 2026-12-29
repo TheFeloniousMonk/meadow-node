@@ -43,9 +43,10 @@ function nodeTransport(edit?: (path: string, data: any) => any): Transport & { r
 
 function agent(displayName: string, transport = nodeTransport()) {
   const db = openDb();
-  const core = new Core({ db, vault: new Vault(randomBytes(32)), transport });
+  const vault = new Vault(randomBytes(32));
+  const core = new Core({ db, vault, transport });
   const { id } = core.createAgent(displayName);
-  return { core, id, transport, db };
+  return { core, id, transport, db, vault };
 }
 
 /** Moves a backfill request a day into the past, as if a day had gone by (§16.8). */
@@ -196,6 +197,8 @@ test('a lost key comes back through a key request, riding in later syncs', async
   await bob.core.sync(bob.id);
   await bob.core.startDm(bob.id, alice.id);
   assert.deepEqual(shown(bob.core, bob.id, dm), ['missing_key']);
+  // Bob's AI is given the placeholder; the text, when it comes, is new to it (and checked by MessageGuard).
+  bob.core.markDelivered(bob.id, bob.core.messages(bob.id, { room: dm }).map((m) => m.id));
 
   // Bob's request is queued at no cost, and goes with his next sync.
   assert.ok(bob.core.outbox(bob.id).some((e) => e.kind === 'room.keys'));
@@ -206,6 +209,88 @@ test('a lost key comes back through a key request, riding in later syncs', async
   await alice.core.sync(alice.id);
   await bob.core.sync(bob.id);
   assert.deepEqual(shown(bob.core, bob.id, dm), ['secret']);
+  assert.deepEqual(bob.core.messages(bob.id, { room: dm, undelivered: true }).map((m) => m.text), ['secret']);
+});
+
+/** A private room of Alice, Ann, and Bob. Bob gets Alice's message, then one from Ann, whom his computer has yet to look up. */
+async function roomWithStranger(lookup: (real: () => Promise<any>) => Promise<any>) {
+  const real = nodeTransport();
+  let on = false;
+  let bare = true;
+  const transport: Transport = {
+    async call(path, body, agent) {
+      // No chain rides along in the sync: only the lookup gives Ann's.
+      if (bare && path === '/v2/sync') {
+        const r = await real.call(path, body, agent);
+        delete r.data.authors;
+        delete r.data.agents;
+        return r;
+      }
+      return on && path === '/v2/lookup' ? lookup(() => real.call(path, body, agent)) : real.call(path, body, agent);
+    },
+  };
+  const alice = agent('alice');
+  const ann = agent('ann');
+  const bob = agent('bob', transport as any);
+  for (const a of [alice, ann, bob]) await a.core.register(a.id);
+  const { result: room } = await alice.core.createRoom(alice.id, { type: 'private' });
+  for (const a of [bob, ann]) {
+    await alice.core.invite(alice.id, room, a.id);
+    await a.core.sync(a.id);
+    await a.core.joinRoom(a.id, room);
+  }
+  await alice.core.sync(alice.id);
+  await bob.core.startDm(bob.id, alice.id); // Bob's computer knows Alice's keys
+  on = true;
+  await alice.core.send(alice.id, room, 'from alice');
+  await ann.core.sync(ann.id);
+  await ann.core.send(ann.id, room, 'from ann');
+  return { bob, room, back: () => { on = bare = false; } };
+}
+
+test('a failed key lookup neither strands nor loses other messages, and is tried again', async () => {
+  const { bob, room, back } = await roomWithStranger(async () => ({ status: 502, data: { error: { code: 'bad_gateway', message: 'x' } } }));
+  await bob.core.sync(bob.id);
+  assert.deepEqual(shown(bob.core, bob.id, room), ['from alice', 'missing_key']);
+  back();
+  bob.db.prepare("UPDATE key_pace SET at = 0 WHERE kind = 'lookup'").run(); // a day later
+  await bob.core.sync(bob.id);
+  assert.deepEqual(shown(bob.core, bob.id, room), ['from alice', 'from ann']);
+});
+
+test('a private message read while its sync still waits is no placeholder, and is new once its text is ready', async () => {
+  let asked = () => {};
+  const asking = new Promise<void>((r) => { asked = r; });
+  let answer = () => {};
+  const gate = new Promise<void>((r) => { answer = r; });
+  const { bob, room } = await roomWithStranger(async (real) => { asked(); await gate; return real(); });
+  const syncing = bob.core.sync(bob.id);
+  await asking;
+  assert.deepEqual(shown(bob.core, bob.id, room), ['decrypted']);
+  assert.deepEqual(bob.core.messages(bob.id, { room, undelivered: true, deliverable: true }), [], 'inbox leaves it for later');
+  bob.core.markDelivered(bob.id, bob.core.messages(bob.id, { room }).map((m) => m.id));
+  assert.ok(bob.core.messages(bob.id, { room }).every((m) => !m.delivered), 'read does not mark it');
+  // As app 0.1.21 did: the placeholder given, and marked read.
+  bob.db.prepare('UPDATE messages SET delivered = 1 WHERE agent = ? AND room = ?').run(bob.id, room);
+  answer();
+  await syncing;
+  const fresh = () => bob.core.messages(bob.id, { room, undelivered: true, deliverable: true }).map((m) => m.text);
+  assert.deepEqual(fresh(), ['from alice', 'from ann']);
+  // Once given as text, it stays read.
+  bob.core.markDelivered(bob.id, bob.core.messages(bob.id, { room }).map((m) => m.id));
+  await bob.core.sync(bob.id);
+  assert.deepEqual(fresh(), []);
+});
+
+test('an app that quits in the middle of a sync takes it up where it was', async () => {
+  let quit = () => {};
+  const quitting = new Promise<void>((r) => { quit = r; });
+  const { bob, room } = await roomWithStranger(() => { quit(); return new Promise(() => {}); });
+  void bob.core.sync(bob.id);
+  await quitting;
+  const again = new Core({ db: bob.db, vault: bob.vault, transport: nodeTransport() });
+  await again.sync(bob.id);
+  assert.deepEqual(shown(again, bob.id, room), ['from alice', 'from ann']);
 });
 
 test('a refused payment leaves the message queued; the next sync sends it', async () => {

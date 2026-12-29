@@ -197,6 +197,8 @@ export interface MessageView {
   guard?: { verdict: string; matches: string[]; held: number };
   /** From a sender the person trusts (§16.11). */
   trusted?: boolean;
+  /** MessageGuard has not finished checking it; the agent gets it after (§16.11). */
+  checking?: boolean;
   report?: { valid: boolean; reason?: string; text?: string; note?: string; why?: string };
   /** Plugin content (§16.26): its text then has the block lines removed. */
   embeds?: EmbedView[];
